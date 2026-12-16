@@ -9,6 +9,7 @@ import {
   Alert,
   ScrollView,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
@@ -25,6 +26,8 @@ type NavigationProp = StackNavigationProp<MemberStackParamList>;
 
 export default function SettingsScreen() {
   const navigation = useNavigation<NavigationProp>();
+   const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768; 
   const [smsNotifs, setSmsNotifs] = useState(true);
   const [emailNotifs, setEmailNotifs] = useState(false);
   const [darkTheme, setDarkTheme] = useState(false);
@@ -62,25 +65,27 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={themeStyles.container}>
-      {/* Header */}
-      <View style={themeStyles.headerContainer}>
-        <View style={themeStyles.logoContainer}>
-          <Image
-            source={require('../../../assets/images/logo.png')}
-            style={themeStyles.logo}
-          />
-          <Text style={themeStyles.brandText}>
-            <Text style={themeStyles.brandMan}>MAN</Text>
-            <Text style={themeStyles.brandPower}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={themeStyles.headerContainer}>
+          <View style={themeStyles.logoContainer}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={themeStyles.logo}
+            />
+            <Text style={themeStyles.brandText}>
+              <Text style={themeStyles.brandMan}>MAN</Text>
+              <Text style={themeStyles.brandPower}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(member)/dashboard')}>
+            <Text style={themeStyles.returnButton}>🏠 Dashboard</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(member)/dashboard')}>
-          <Text style={themeStyles.returnButton}>🏠 Dashboard</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       <ScrollView contentContainerStyle={themeStyles.scroll}>
-        <Text style={themeStyles.title}>⚙️ Settings</Text>
+        {/* <Text style={themeStyles.title}>⚙️ Settings</Text> */}
 
         {/* Theme Toggle */}
         <View style={themeStyles.section}>

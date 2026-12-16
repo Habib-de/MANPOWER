@@ -10,28 +10,17 @@ import {
   ActivityIndicator,
   Image,
   RefreshControl,
-  Platform,
   Modal,
-  Alert,
+  useWindowDimensions,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
-
+// ========== TYPES ==========
 interface Member {
   id: string;
   firstName: string;
@@ -53,82 +42,94 @@ interface Campaign {
   status: string;
 }
 
+type PopupType = 'success' | 'error' | 'info';
+
+const QUICK_AMOUNTS = [100, 500, 1000, 2000, 5000];
+
 export default function RecordVolunteerPaymentScreen() {
   const params = useLocalSearchParams<{ campaignId?: string; campaignName?: string }>();
-  
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 768;
+
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [groupId, setGroupId] = useState('');
   const [userId, setUserId] = useState('');
-  
+
   // Campaign data
   const [campaign, setCampaign] = useState<Campaign | null>(null);
-  const [campaignId, setCampaignId] = useState(params.campaignId || '');
+  const [campaignId] = useState(params.campaignId || '');
   const [campaignName, setCampaignName] = useState(params.campaignName || '');
-  
-  // Members list
+
+  // Members
   const [members, setMembers] = useState<Member[]>([]);
   const [filteredMembers, setFilteredMembers] = useState<Member[]>([]);
-  
-  // Form fields
-  const [selectedMemberId, setSelectedMemberId] = useState<string>('');
+
+  // Form
+  const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentDescription, setPaymentDescription] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  
-  // Selected member details
-  const [selectedMember, setSelectedMember] = useState<Member | null>(null);
 
-  // Confirmation Modal state
-  const [confirmModalVisible, setConfirmModalVisible] = useState(false);
-  const [confirmData, setConfirmData] = useState<{
-    amount: number;
-    memberName: string;
-    campaignName: string;
+  // Popup modal (replaces Alert.alert / window.alert)
+  const [popup, setPopup] = useState<{
+    type: PopupType;
+    title: string;
+    message: string;
+    onOk?: () => void;
   } | null>(null);
+
+  const showAlert = (title: string, message: string, onOk?: () => void) => {
+    const type: PopupType =
+      title === 'Success' ? 'success' : title === 'Error' ? 'error' : 'info';
+    setPopup({ type, title, message, onOk });
+  };
+
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
+
+  // Confirm modal
+  const [confirmVisible, setConfirmVisible] = useState(false);
 
   useEffect(() => {
     loadData();
   }, []);
 
+  // ========== DATA ==========
   const loadData = async () => {
     try {
       const id = await AsyncStorage.getItem('userId');
-      const group = await AsyncStorage.getItem('userGroupId');
-      
+      let group = await AsyncStorage.getItem('userGroupId');
+
       setUserId(id || '');
-      
+
       if (!group && id) {
         const groupsResponse = await fetch(`${BASE_URL}/groups/groupadmin/${id}`);
         if (groupsResponse.ok) {
           const groups = await groupsResponse.json();
           if (groups && groups.length > 0) {
-            const firstGroupId = groups[0].id;
-            setGroupId(firstGroupId);
-            await AsyncStorage.setItem('userGroupId', firstGroupId);
+            group = groups[0].id;
+            await AsyncStorage.setItem('userGroupId', group as string);
           } else {
-            showAlert('Error', 'No groups found for this admin');
-            setLoading(false);
+            showAlert('Error', 'No groups found for this admin.');
             return;
           }
         }
-      } else if (group) {
-        setGroupId(group);
       }
-      
-      const currentGroupId = groupId || group || '';
-      if (currentGroupId) {
-        await Promise.all([
-          fetchCampaignDetails(),
-          fetchMembers(currentGroupId)
-        ]);
+
+      if (group) {
+        setGroupId(group);
+        await Promise.all([fetchCampaignDetails(), fetchMembers(group)]);
       } else {
         showAlert('Error', 'No group found. Please contact support.');
       }
     } catch (error) {
       console.error('Error loading data:', error);
-      showAlert('Error', 'Failed to load data');
+      showAlert('Error', 'Failed to load data.');
     } finally {
       setLoading(false);
     }
@@ -136,42 +137,38 @@ export default function RecordVolunteerPaymentScreen() {
 
   const fetchCampaignDetails = async () => {
     if (!campaignId) return;
-    
+
     try {
       const response = await fetch(`${BASE_URL}/volunteer-campaigns/${campaignId}`);
-      
       if (!response.ok) {
         console.error('Failed to fetch campaign:', response.status);
         return;
       }
-      
+
       const data = await response.json();
-      
-      // Fetch contributions to calculate accurate raised amount
+
       try {
         const contributionsResponse = await fetch(
           `${BASE_URL}/volunteer-contributions/campaign/${campaignId}`
         );
-        
         if (contributionsResponse.ok) {
           const contributions = await contributionsResponse.json();
-          const totalRaised = contributions.reduce((sum: number, c: any) => sum + (c.amount || 0), 0);
-          
+          const totalRaised = contributions.reduce(
+            (sum: number, c: any) => sum + (c.amount || 0),
+            0
+          );
           data.raisedAmount = totalRaised;
-          
-          if (data.targetAmount && data.targetAmount > 0) {
-            data.progress = (totalRaised / data.targetAmount) * 100;
-          } else {
-            data.progress = 0;
-          }
+          data.progress =
+            data.targetAmount && data.targetAmount > 0
+              ? (totalRaised / data.targetAmount) * 100
+              : 0;
         }
       } catch (error) {
         console.error('Error fetching contributions:', error);
       }
-      
+
       setCampaign(data);
       setCampaignName(data.campaignName);
-      
     } catch (error) {
       console.error('Error fetching campaign:', error);
     }
@@ -186,105 +183,11 @@ export default function RecordVolunteerPaymentScreen() {
         setMembers(activeMembers);
         setFilteredMembers(activeMembers);
       } else {
-        showAlert('Error', 'Failed to load members');
+        showAlert('Error', 'Failed to load members.');
       }
     } catch (error) {
       console.error('Error fetching members:', error);
-      showAlert('Error', 'Failed to load members');
-    }
-  };
-
-  const handleSearchMembers = (query: string) => {
-    setSearchQuery(query);
-    if (query.trim() === '') {
-      setFilteredMembers(members);
-    } else {
-      const filtered = members.filter(m => 
-        `${m.firstName} ${m.lastName}`.toLowerCase().includes(query.toLowerCase()) ||
-        m.email?.toLowerCase().includes(query.toLowerCase()) ||
-        m.phoneNumber?.includes(query)
-      );
-      setFilteredMembers(filtered);
-    }
-  };
-
-  const selectMember = (member: Member) => {
-    setSelectedMember(member);
-    setSelectedMemberId(member.id);
-    setSearchQuery('');
-    setFilteredMembers(members);
-  };
-
-  const handleRecordPayment = () => {
-    if (!selectedMemberId) {
-      showAlert('Validation', 'Please select a member');
-      return;
-    }
-
-    const amount = parseFloat(paymentAmount);
-    if (isNaN(amount) || amount <= 0) {
-      showAlert('Validation', 'Please enter a valid amount');
-      return;
-    }
-
-    if (!campaignId) {
-      showAlert('Error', 'Campaign information is missing');
-      return;
-    }
-
-    setConfirmData({
-      amount: amount,
-      memberName: `${selectedMember?.firstName} ${selectedMember?.lastName}`,
-      campaignName: campaignName
-    });
-    setConfirmModalVisible(true);
-  };
-
-  const performPayment = async () => {
-    setSubmitting(true);
-
-    try {
-      const formData = new URLSearchParams();
-      formData.append('campaignId', campaignId);
-      formData.append('memberId', selectedMemberId);
-      formData.append('amount', paymentAmount);
-      if (paymentDescription.trim()) {
-        formData.append('description', paymentDescription.trim());
-      }
-
-      const url = `${BASE_URL}/volunteer-contributions/cash?${formData.toString()}`;
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'userId': userId,
-          'groupId': groupId,
-          'tenantId': 'default',
-        },
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        showAlert(
-          'Success', 
-          `✅ Payment of KES ${parseFloat(paymentAmount).toLocaleString()} recorded for ${selectedMember?.firstName} ${selectedMember?.lastName}!`,
-          () => {
-            setSelectedMember(null);
-            setSelectedMemberId('');
-            setPaymentAmount('');
-            setPaymentDescription('');
-            fetchCampaignDetails();
-          }
-        );
-      } else {
-        showAlert('Error', typeof data === 'string' ? data : 'Failed to record payment');
-      }
-    } catch (error: any) {
-      console.error('Error recording payment:', error);
-      showAlert('Error', error.message || 'Failed to record payment');
-    } finally {
-      setSubmitting(false);
+      showAlert('Error', 'Failed to load members.');
     }
   };
 
@@ -292,38 +195,120 @@ export default function RecordVolunteerPaymentScreen() {
     setRefreshing(true);
     const currentGroupId = groupId || (await AsyncStorage.getItem('userGroupId')) || '';
     if (currentGroupId) {
-      await Promise.all([
-        fetchCampaignDetails(),
-        fetchMembers(currentGroupId)
-      ]);
+      await Promise.all([fetchCampaignDetails(), fetchMembers(currentGroupId)]);
     }
     setRefreshing(false);
   };
 
-  if (loading) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.headerContainer}>
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-            <Text style={styles.logoText}>
-              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-            </Text>
-          </View>
-          <TouchableOpacity onPress={() => router.back()}>
-            <Text style={styles.backToHome}>← Back</Text>
-          </TouchableOpacity>
-        </View>
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#2E7D32" />
-          <Text style={styles.loadingText}>Loading...</Text>
-        </View>
-      </SafeAreaView>
+  // ========== FORM ==========
+  const handleSearchMembers = (query: string) => {
+    setSearchQuery(query);
+    if (query.trim() === '') {
+      setFilteredMembers(members);
+      return;
+    }
+    const q = query.toLowerCase();
+    setFilteredMembers(
+      members.filter(
+        (m) =>
+          `${m.firstName} ${m.lastName}`.toLowerCase().includes(q) ||
+          m.email?.toLowerCase().includes(q) ||
+          m.phoneNumber?.includes(query)
+      )
     );
-  }
+  };
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
+  const selectMember = (member: Member) => {
+    setSelectedMember(member);
+    setSearchQuery('');
+    setFilteredMembers(members);
+  };
+
+  const resetForm = () => {
+    setSelectedMember(null);
+    setPaymentAmount('');
+    setPaymentDescription('');
+    setSearchQuery('');
+    setFilteredMembers(members);
+  };
+
+  const handleRecordPayment = () => {
+    if (!selectedMember) {
+      showAlert('Missing member', 'Please select a member first.');
+      return;
+    }
+    const amount = parseFloat(paymentAmount);
+    if (isNaN(amount) || amount <= 0) {
+      showAlert('Invalid amount', 'Enter an amount greater than 0.');
+      return;
+    }
+    if (!campaignId) {
+      showAlert('Error', 'Campaign information is missing.');
+      return;
+    }
+    setConfirmVisible(true);
+  };
+
+  const performPayment = async () => {
+    if (!selectedMember) return;
+    setSubmitting(true);
+
+    try {
+      const formData = new URLSearchParams();
+      formData.append('campaignId', campaignId);
+      formData.append('memberId', selectedMember.id);
+      formData.append('amount', paymentAmount);
+      if (paymentDescription.trim()) {
+        formData.append('description', paymentDescription.trim());
+      }
+
+      const response = await fetch(
+        `${BASE_URL}/volunteer-contributions/cash?${formData.toString()}`,
+        {
+          method: 'POST',
+          headers: {
+            userId: userId,
+            groupId: groupId,
+            tenantId: 'default',
+          },
+        }
+      );
+
+      let data: any = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+
+      if (response.ok) {
+        const name = `${selectedMember.firstName} ${selectedMember.lastName}`;
+        showAlert(
+          'Success',
+          `KES ${parseFloat(paymentAmount).toLocaleString()} recorded for ${name}.`,
+          () => {
+            resetForm();
+            fetchCampaignDetails();
+          }
+        );
+      } else {
+        const msg =
+          typeof data === 'string'
+            ? data
+            : data?.message || data?.error || 'Failed to record payment.';
+        showAlert('Error', msg);
+      }
+    } catch (error: any) {
+      console.error('Error recording payment:', error);
+      showAlert('Error', error.message || 'Failed to record payment.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // ========== UI HELPERS ==========
+  const renderHeader = () =>
+    !isDesktop ? (
       <View style={styles.headerContainer}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
@@ -335,259 +320,321 @@ export default function RecordVolunteerPaymentScreen() {
           <Text style={styles.backToHome}>← Back</Text>
         </TouchableOpacity>
       </View>
+    ) : (
+      <View style={styles.desktopBack}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.desktopBackBtn}>
+          <Ionicons name="arrow-back" size={18} color="#1565C0" />
+          <Text style={styles.desktopBackText}>Back</Text>
+        </TouchableOpacity>
+      </View>
+    );
 
-      <ScrollView 
-        contentContainerStyle={styles.container}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
-        }
+  const popupIcon = () => {
+    if (popup?.type === 'success') return { name: 'checkmark-circle' as const, color: '#2E7D32', bg: '#E8F5E9' };
+    if (popup?.type === 'error') return { name: 'alert-circle' as const, color: '#D32F2F', bg: '#FDECEA' };
+    return { name: 'information-circle' as const, color: '#1565C0', bg: '#E3F2FD' };
+  };
+
+  const progressValue = Math.min(campaign?.progress || 0, 100);
+  const amountNumber = parseFloat(paymentAmount);
+  const canSubmit = !!selectedMember && !isNaN(amountNumber) && amountNumber > 0 && !submitting;
+
+  // ========== LOADING ==========
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        {renderHeader()}
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#2E7D32" />
+          <Text style={styles.loadingText}>Loading…</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const icon = popupIcon();
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      {renderHeader()}
+
+      <ScrollView
+        contentContainerStyle={[styles.container, isDesktop && styles.containerDesktop]}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        {campaign && (
-          <View style={styles.campaignCard}>
-            <Text style={styles.campaignTitle}>📋 Campaign</Text>
-            <Text style={styles.campaignName}>{campaign.campaignName}</Text>
-            <Text style={styles.campaignDescription} numberOfLines={2}>
-              {campaign.description || 'No description'}
-            </Text>
-            
-            <View style={styles.campaignStats}>
-              <View style={styles.campaignStat}>
-                <Text style={styles.campaignStatLabel}>Raised</Text>
-                <Text style={styles.campaignStatValue}>
-                  KES {campaign.raisedAmount?.toLocaleString() || 0}
+        {/* Page title */}
+        <View style={styles.titleBlock}>
+          <Text style={styles.title}>Record cash payment</Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {campaign?.campaignName || campaignName || 'Volunteer campaign'}
+          </Text>
+        </View>
+
+        {/* Campaign summary */}
+        {/* {campaign && (
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryTop}>
+              <View>
+                <Text style={styles.summaryLabel}>Raised so far</Text>
+                <Text style={styles.summaryAmount}>
+                  KES {(campaign.raisedAmount || 0).toLocaleString()}
                 </Text>
               </View>
-              <View style={styles.campaignStatDivider} />
-              <View style={styles.campaignStat}>
-                <Text style={styles.campaignStatLabel}>Target</Text>
-                <Text style={styles.campaignStatValue}>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.summaryLabel}>Target</Text>
+                <Text style={styles.summaryTarget}>
                   {campaign.targetAmount ? `KES ${campaign.targetAmount.toLocaleString()}` : 'No target'}
                 </Text>
               </View>
-              <View style={styles.campaignStatDivider} />
-              <View style={styles.campaignStat}>
-                <Text style={styles.campaignStatLabel}>Progress</Text>
-                <Text style={styles.campaignStatValue}>
-                  {campaign.progress?.toFixed(1) || 0}%
+            </View>
+
+            {!!campaign.targetAmount && (
+              <>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        width: `${progressValue}%`,
+                        backgroundColor: progressValue >= 100 ? '#4CAF50' : '#2196F3',
+                      },
+                    ]}
+                  />
+                </View>
+                <Text style={styles.progressText}>
+                  {campaign.progress > 0 && campaign.progress < 1
+                    ? '<1'
+                    : Math.round(campaign.progress || 0)}
+                  % of target
+                </Text>
+              </>
+            )}
+          </View>
+        )} */}
+
+        {/* Form */}
+        <View style={styles.formCard}>
+          {/* Member */}
+          <Text style={styles.label}>Member</Text>
+
+          {selectedMember ? (
+            <View style={styles.selectedMember}>
+              <View style={styles.avatarGreen}>
+                <Text style={styles.avatarText}>
+                  {selectedMember.firstName[0]}
+                  {selectedMember.lastName[0]}
                 </Text>
               </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.memberName} numberOfLines={1}>
+                  {selectedMember.firstName} {selectedMember.lastName}
+                </Text>
+                {!!(selectedMember.phoneNumber || selectedMember.email) && (
+                  <Text style={styles.memberSub} numberOfLines={1}>
+                    {selectedMember.phoneNumber || selectedMember.email}
+                  </Text>
+                )}
+              </View>
+              <TouchableOpacity
+                style={styles.changeBtn}
+                onPress={() => setSelectedMember(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Text style={styles.changeBtnText}>Change</Text>
+              </TouchableOpacity>
             </View>
-          </View>
-        )}
-
-        <View style={styles.formCard}>
-          <Text style={styles.sectionTitle}>💰 Record Cash Payment</Text>
-          
-          <Text style={styles.instructionText}>
-            Search for a member and record their cash contribution to this campaign
-          </Text>
-
-          <View style={styles.searchContainer}>
-            <Text style={styles.label}>Select Member *</Text>
-            
-            <View style={styles.searchInputContainer}>
-              <Ionicons name="search-outline" size={20} color="#666" style={styles.searchIcon} />
-              <TextInput
-                style={styles.searchInput}
-                placeholder="Search by name, email, or phone..."
-                placeholderTextColor="#999"
-                value={searchQuery}
-                onChangeText={handleSearchMembers}
-              />
-              {searchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => handleSearchMembers('')}>
-                  <Ionicons name="close-circle" size={20} color="#999" />
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {selectedMember && (
-              <View style={styles.selectedMemberCard}>
-                <View style={styles.selectedMemberInfo}>
-                  <View style={styles.selectedMemberAvatar}>
-                    <Text style={styles.selectedMemberAvatarText}>
-                      {selectedMember.firstName[0]}{selectedMember.lastName[0]}
-                    </Text>
-                  </View>
-                  <View style={styles.selectedMemberDetails}>
-                    <Text style={styles.selectedMemberName}>
-                      {selectedMember.firstName} {selectedMember.lastName}
-                    </Text>
-                    {selectedMember.email && (
-                      <Text style={styles.selectedMemberEmail}>{selectedMember.email}</Text>
-                    )}
-                    {selectedMember.phoneNumber && (
-                      <Text style={styles.selectedMemberPhone}>{selectedMember.phoneNumber}</Text>
-                    )}
-                  </View>
-                  <TouchableOpacity onPress={() => {
-                    setSelectedMember(null);
-                    setSelectedMemberId('');
-                  }}>
-                    <Ionicons name="close-circle" size={24} color="#F44336" />
+          ) : (
+            <>
+              <View style={styles.searchBox}>
+                <Ionicons name="search-outline" size={18} color="#78909C" />
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="Search name, email or phone"
+                  placeholderTextColor="#90A4AE"
+                  value={searchQuery}
+                  onChangeText={handleSearchMembers}
+                />
+                {searchQuery.length > 0 && (
+                  <TouchableOpacity onPress={() => handleSearchMembers('')}>
+                    <Ionicons name="close-circle" size={18} color="#B0BEC5" />
                   </TouchableOpacity>
+                )}
+              </View>
+
+              {searchQuery.length > 0 && filteredMembers.length > 0 && (
+                <View style={styles.resultsBox}>
+                  <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                    {filteredMembers.map((member, i) => (
+                      <TouchableOpacity
+                        key={member.id}
+                        style={[styles.resultRow, i === filteredMembers.length - 1 && { borderBottomWidth: 0 }]}
+                        onPress={() => selectMember(member)}
+                      >
+                        <View style={styles.avatarBlue}>
+                          <Text style={styles.avatarTextSmall}>
+                            {member.firstName[0]}
+                            {member.lastName[0]}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.memberName} numberOfLines={1}>
+                            {member.firstName} {member.lastName}
+                          </Text>
+                          {!!(member.phoneNumber || member.email) && (
+                            <Text style={styles.memberSub} numberOfLines={1}>
+                              {member.phoneNumber || member.email}
+                            </Text>
+                          )}
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
                 </View>
-              </View>
-            )}
+              )}
 
-            {searchQuery.length > 0 && filteredMembers.length > 0 && !selectedMember && (
-              <View style={styles.memberListContainer}>
-                <ScrollView style={styles.memberList} nestedScrollEnabled>
-                  {filteredMembers.map((member) => (
-                    <TouchableOpacity
-                      key={member.id}
-                      style={styles.memberItem}
-                      onPress={() => selectMember(member)}
-                    >
-                      <View style={styles.memberAvatar}>
-                        <Text style={styles.memberAvatarText}>
-                          {member.firstName[0]}{member.lastName[0]}
-                        </Text>
-                      </View>
-                      <View style={styles.memberInfo}>
-                        <Text style={styles.memberName}>{member.firstName} {member.lastName}</Text>
-                        {member.email && (
-                          <Text style={styles.memberEmail}>{member.email}</Text>
-                        )}
-                      </View>
-                      <Ionicons name="chevron-forward" size={20} color="#ccc" />
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              </View>
-            )}
+              {searchQuery.length > 0 && filteredMembers.length === 0 && (
+                <Text style={styles.noResults}>No members match "{searchQuery}".</Text>
+              )}
+            </>
+          )}
 
-            {searchQuery.length > 0 && filteredMembers.length === 0 && !selectedMember && (
-              <View style={styles.noResultsContainer}>
-                <Text style={styles.noResultsText}>No members found</Text>
-              </View>
-            )}
-          </View>
-
-          <Text style={styles.label}>Payment Amount (KES) *</Text>
+          {/* Amount */}
+          <Text style={[styles.label, { marginTop: 16 }]}>Amount (KES)</Text>
           <TextInput
-            style={styles.input}
-            placeholder="Enter amount"
-            placeholderTextColor="#999"
+            style={styles.amountInput}
+            placeholder="0"
+            placeholderTextColor="#B0BEC5"
             value={paymentAmount}
-            onChangeText={setPaymentAmount}
+            onChangeText={(t) => setPaymentAmount(t.replace(/[^0-9.]/g, ''))}
             keyboardType="numeric"
           />
+          <View style={styles.chipRow}>
+            {QUICK_AMOUNTS.map((a) => {
+              const active = paymentAmount === String(a);
+              return (
+                <TouchableOpacity
+                  key={a}
+                  style={[styles.chip, active && styles.chipActive]}
+                  onPress={() => setPaymentAmount(String(a))}
+                >
+                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                    {a.toLocaleString()}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
 
-          <Text style={styles.label}>Description (Optional)</Text>
+          {/* Note */}
+          <Text style={[styles.label, { marginTop: 16 }]}>Note (optional)</Text>
           <TextInput
-            style={[styles.input, styles.textArea]}
-            placeholder="e.g., Cash payment received"
-            placeholderTextColor="#999"
+            style={styles.noteInput}
+            placeholder="e.g. Cash received at Sunday meeting"
+            placeholderTextColor="#90A4AE"
             value={paymentDescription}
             onChangeText={setPaymentDescription}
             multiline
-            numberOfLines={3}
+            numberOfLines={2}
             textAlignVertical="top"
           />
 
+          {/* Actions */}
           <TouchableOpacity
-            style={[
-              styles.submitButton,
-              (!selectedMemberId || !paymentAmount || submitting) && styles.disabledButton
-            ]}
+            style={[styles.submitButton, !canSubmit && styles.submitDisabled]}
             onPress={handleRecordPayment}
-            disabled={!selectedMemberId || !paymentAmount || submitting}
+            disabled={!canSubmit}
+            activeOpacity={0.85}
           >
             {submitting ? (
               <ActivityIndicator color="#fff" />
             ) : (
               <>
-                <Ionicons name="cash-outline" size={24} color="#fff" style={styles.submitIcon} />
-                <Text style={styles.submitButtonText}>
-                  Record Payment {paymentAmount ? `(KES ${parseFloat(paymentAmount).toLocaleString()})` : ''}
+                <Ionicons name="cash-outline" size={20} color="#fff" />
+                <Text style={styles.submitText}>
+                  Record payment{!isNaN(amountNumber) && amountNumber > 0 ? ` · KES ${amountNumber.toLocaleString()}` : ''}
                 </Text>
               </>
             )}
           </TouchableOpacity>
-        </View>
 
-        <View style={styles.quickActions}>
-          <TouchableOpacity
-            style={styles.quickActionButton}
-            onPress={() => {
-              setSelectedMember(null);
-              setSelectedMemberId('');
-              setPaymentAmount('');
-              setPaymentDescription('');
-              setSearchQuery('');
-            }}
-          >
-            <Ionicons name="refresh-outline" size={20} color="#2196F3" />
-            <Text style={styles.quickActionText}>Reset Form</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.quickActionButton}
-            onPress={() => router.back()}
-          >
-            <Ionicons name="arrow-back-outline" size={20} color="#666" />
-            <Text style={styles.quickActionText}>Back to Campaigns</Text>
+          <TouchableOpacity style={styles.resetLink} onPress={resetForm}>
+            <Text style={styles.resetLinkText}>Clear form</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
 
-      {/* Confirmation Modal */}
+      {/* Confirm modal */}
       <Modal
-        animationType="slide"
-        transparent={true}
-        visible={confirmModalVisible}
-        onRequestClose={() => {
-          setConfirmModalVisible(false);
-          setConfirmData(null);
-        }}
+        visible={confirmVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContainer}>
-            <View style={styles.modalHeader}>
-              <Ionicons name="checkmark-circle-outline" size={50} color="#4CAF50" />
-              <Text style={styles.modalTitle}>Confirm Payment</Text>
+        <View style={styles.overlay}>
+          <View style={styles.modalCard}>
+            <View style={[styles.modalIcon, { backgroundColor: '#E8F5E9' }]}>
+              <Ionicons name="cash-outline" size={28} color="#2E7D32" />
             </View>
+            <Text style={styles.modalTitle}>Confirm payment</Text>
 
-            <View style={styles.modalBody}>
-              <Text style={styles.modalText}>
-                Record payment of{' '}
-                <Text style={styles.modalAmount}>
-                  KES {confirmData?.amount?.toLocaleString() || 0}
-                </Text>{' '}
-                for{' '}
-                <Text style={styles.modalMember}>
-                  {confirmData?.memberName || ''}
+            <View style={styles.confirmBox}>
+              <View style={styles.confirmRow}>
+                <Text style={styles.confirmLabel}>Member</Text>
+                <Text style={styles.confirmValue} numberOfLines={1}>
+                  {selectedMember ? `${selectedMember.firstName} ${selectedMember.lastName}` : ''}
                 </Text>
-                ?
-              </Text>
-              <Text style={styles.modalCampaign}>
-                Campaign: {confirmData?.campaignName || ''}
-              </Text>
+              </View>
+              <View style={styles.confirmRow}>
+                <Text style={styles.confirmLabel}>Amount</Text>
+                <Text style={[styles.confirmValue, { color: '#2E7D32' }]}>
+                  KES {(isNaN(amountNumber) ? 0 : amountNumber).toLocaleString()}
+                </Text>
+              </View>
+              <View style={[styles.confirmRow, { borderBottomWidth: 0 }]}>
+                <Text style={styles.confirmLabel}>Campaign</Text>
+                <Text style={styles.confirmValue} numberOfLines={1}>
+                  {campaignName}
+                </Text>
+              </View>
             </View>
 
-            <View style={styles.modalFooter}>
+            <View style={styles.modalButtons}>
               <TouchableOpacity
-                style={[styles.modalButton, styles.modalCancelButton]}
-                onPress={() => {
-                  setConfirmModalVisible(false);
-                  setConfirmData(null);
-                }}
+                style={[styles.modalBtn, styles.modalBtnGhost]}
+                onPress={() => setConfirmVisible(false)}
               >
-                <Text style={styles.modalCancelButtonText}>Cancel</Text>
+                <Text style={styles.modalBtnGhostText}>Cancel</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
-                style={[styles.modalButton, styles.modalConfirmButton]}
+                style={[styles.modalBtn, styles.modalBtnPrimary]}
                 onPress={() => {
-                  setConfirmModalVisible(false);
+                  setConfirmVisible(false);
                   performPayment();
                 }}
               >
-                <Ionicons name="cash-outline" size={20} color="#fff" />
-                <Text style={styles.modalConfirmButtonText}>Record Payment</Text>
+                <Text style={styles.modalBtnPrimaryText}>Confirm</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Result / message popup (replaces alerts) */}
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.overlay}>
+          <View style={styles.modalCard}>
+            <View style={[styles.modalIcon, { backgroundColor: icon.bg }]}>
+              <Ionicons name={icon.name} size={30} color={icon.color} />
+            </View>
+            <Text style={styles.modalTitle}>{popup?.title}</Text>
+            <Text style={styles.modalMessage}>{popup?.message}</Text>
+            <TouchableOpacity
+              style={[styles.modalBtn, styles.modalBtnPrimary, { alignSelf: 'stretch', flex: 0 }]}
+              onPress={closePopup}
+            >
+              <Text style={styles.modalBtnPrimaryText}>OK</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -599,6 +646,8 @@ export default function RecordVolunteerPaymentScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#E3F2FD' },
+
+  // Header
   headerContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -612,361 +661,237 @@ const styles = StyleSheet.create({
   logo: { width: 35, height: 35, resizeMode: 'contain', marginRight: 8 },
   logoText: { fontSize: 20, fontWeight: 'bold', color: '#000' },
   backToHome: { color: '#1565C0', fontWeight: 'bold', fontSize: 14 },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: 10,
-    fontSize: 16,
-    color: '#666',
-  },
-  container: {
-    padding: 16,
-    paddingBottom: 100,
-  },
-  campaignCard: {
+  desktopBack: { paddingHorizontal: 16, paddingTop: 12 },
+  desktopBackBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  desktopBackText: { color: '#1565C0', fontWeight: '600', fontSize: 14 },
+
+  loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  loadingText: { marginTop: 10, fontSize: 14, color: '#607D8B' },
+
+  container: { padding: 16, paddingBottom: 110 },
+  containerDesktop: { width: '100%' },
+
+  titleBlock: { marginBottom: 12 },
+  title: { fontSize: 22, fontWeight: 'bold', color: '#1565C0' },
+  subtitle: { fontSize: 13, color: '#607D8B', marginTop: 2 },
+
+  // Summary
+  summaryCard: {
     backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    borderLeftWidth: 4,
-    borderLeftColor: '#4CAF50',
-  },
-  campaignTitle: {
-    fontSize: 12,
-    color: '#666',
-    fontWeight: '600',
-    marginBottom: 4,
-  },
-  campaignName: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  campaignDescription: {
-    fontSize: 14,
-    color: '#666',
+    borderRadius: 14,
+    padding: 14,
     marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E3E8EC',
   },
-  campaignStats: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#f0f0f0',
+  summaryTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },
+  summaryLabel: { fontSize: 12, color: '#78909C', marginBottom: 2 },
+  summaryAmount: { fontSize: 22, fontWeight: 'bold', color: '#2E7D32' },
+  summaryTarget: { fontSize: 14, fontWeight: '600', color: '#37474F' },
+  progressTrack: {
+    height: 8,
+    backgroundColor: '#E8ECEF',
+    borderRadius: 4,
+    overflow: 'hidden',
+    marginTop: 12,
   },
-  campaignStat: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  campaignStatLabel: {
-    fontSize: 11,
-    color: '#888',
-    marginBottom: 2,
-  },
-  campaignStatValue: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  campaignStatDivider: {
-    width: 1,
-    backgroundColor: '#f0f0f0',
-  },
+  progressFill: { height: '100%', borderRadius: 4 },
+  progressText: { fontSize: 12, color: '#78909C', marginTop: 6 },
+
+  // Form
   formCard: {
     backgroundColor: '#fff',
-    padding: 20,
-    borderRadius: 12,
-    marginBottom: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E3E8EC',
   },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  instructionText: {
-    fontSize: 13,
-    color: '#666',
-    marginBottom: 16,
-    marginTop: 4,
-  },
-  searchContainer: {
-    marginBottom: 16,
-  },
-  label: {
-    fontWeight: 'bold',
-    marginBottom: 8,
-    color: '#333',
-    fontSize: 15,
-  },
-  searchInputContainer: {
+  label: { fontSize: 13, fontWeight: '700', color: '#37474F', marginBottom: 8 },
+
+  searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#f5f5f5',
-    borderRadius: 8,
+    gap: 8,
+    backgroundColor: '#F5F7F8',
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#ddd',
+    borderColor: '#E0E5E8',
     paddingHorizontal: 12,
   },
-  searchIcon: {
-    marginRight: 8,
-  },
-  searchInput: {
-    flex: 1,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: '#333',
-  },
-  selectedMemberCard: {
-    backgroundColor: '#E8F5E9',
-    borderRadius: 8,
-    padding: 12,
-    marginTop: 10,
-    borderWidth: 1,
-    borderColor: '#4CAF50',
-  },
-  selectedMemberInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  selectedMemberAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#4CAF50',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  selectedMemberAvatarText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: 'bold',
-  },
-  selectedMemberDetails: {
-    flex: 1,
-  },
-  selectedMemberName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  selectedMemberEmail: {
-    fontSize: 12,
-    color: '#666',
-  },
-  selectedMemberPhone: {
-    fontSize: 12,
-    color: '#666',
-  },
-  memberListContainer: {
-    maxHeight: 200,
+  searchInput: { flex: 1, paddingVertical: 11, fontSize: 15, color: '#263238' },
+
+  resultsBox: {
+    marginTop: 8,
     backgroundColor: '#fff',
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#ddd',
-    marginTop: 10,
+    borderColor: '#E0E5E8',
+    overflow: 'hidden',
   },
-  memberList: {
-    maxHeight: 200,
-  },
-  memberItem: {
+  resultRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 12,
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+    borderBottomColor: '#F0F3F5',
   },
-  memberAvatar: {
+  noResults: { fontSize: 13, color: '#78909C', marginTop: 10 },
+
+  selectedMember: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#F1F8E9',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#C5E1A5',
+    padding: 10,
+  },
+  avatarGreen: {
     width: 40,
     height: 40,
     borderRadius: 20,
+    backgroundColor: '#4CAF50',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarBlue: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: '#2196F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
+  avatarTextSmall: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
+  memberName: { fontSize: 15, fontWeight: '600', color: '#263238' },
+  memberSub: { fontSize: 12, color: '#78909C', marginTop: 1 },
+  changeBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#C5E1A5',
+  },
+  changeBtnText: { fontSize: 12, fontWeight: '700', color: '#2E7D32' },
+
+  amountInput: {
+    backgroundColor: '#F5F7F8',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E0E5E8',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    fontSize: 26,
+    fontWeight: 'bold',
+    color: '#263238',
+  },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  chip: {
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: '#F1F3F4',
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  chipActive: { backgroundColor: '#E3F2FD', borderColor: '#90CAF9' },
+  chipText: { fontSize: 13, fontWeight: '600', color: '#546E7A' },
+  chipTextActive: { color: '#1565C0' },
+
+  noteInput: {
+    backgroundColor: '#F5F7F8',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E0E5E8',
+    padding: 12,
+    minHeight: 64,
+    fontSize: 14,
+    color: '#263238',
+  },
+
+  submitButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#2E7D32',
+    borderRadius: 12,
+    paddingVertical: 15,
+    marginTop: 20,
+  },
+  submitDisabled: { backgroundColor: '#A5D6A7' },
+  submitText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  resetLink: { alignItems: 'center', paddingVertical: 12 },
+  resetLinkText: { fontSize: 13, color: '#78909C', fontWeight: '600' },
+
+  // Modals
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: 12,
+    padding: 24,
   },
-  memberAvatarText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  memberInfo: {
-    flex: 1,
-  },
-  memberName: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#333',
-  },
-  memberEmail: {
-    fontSize: 12,
-    color: '#666',
-  },
-  noResultsContainer: {
+  modalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#fff',
+    borderRadius: 18,
     padding: 20,
     alignItems: 'center',
   },
-  noResultsText: {
-    fontSize: 14,
-    color: '#999',
+  modalIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
   },
-  input: {
-    backgroundColor: '#f9f9f9',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
-    borderColor: '#ddd',
+  modalTitle: { fontSize: 18, fontWeight: 'bold', color: '#263238', marginBottom: 6, textAlign: 'center' },
+  modalMessage: {
+    fontSize: 14,
+    color: '#546E7A',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  confirmBox: {
+    alignSelf: 'stretch',
+    backgroundColor: '#F8FAFB',
+    borderRadius: 12,
     borderWidth: 1,
-    fontSize: 16,
-    color: '#333',
-  },
-  textArea: {
-    minHeight: 80,
-    textAlignVertical: 'top',
-  },
-  submitButton: {
-    backgroundColor: '#4CAF50',
-    padding: 16,
-    borderRadius: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    borderColor: '#EEF1F3',
     marginTop: 8,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 3,
+    marginBottom: 18,
+    paddingHorizontal: 12,
   },
-  disabledButton: {
-    backgroundColor: '#81C784',
-  },
-  submitIcon: {
-    marginRight: 8,
-  },
-  submitButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
-  quickActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    marginTop: 8,
-    marginBottom: 16,
-  },
-  quickActionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    backgroundColor: '#fff',
-    borderRadius: 8,
-    elevation: 1,
-  },
-  quickActionText: {
-    fontSize: 13,
-    color: '#333',
-    marginLeft: 6,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalContainer: {
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    padding: 24,
-    width: '85%',
-    maxWidth: 400,
-    elevation: 5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-  },
-  modalHeader: {
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  modalTitle: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: '#333',
-    marginTop: 8,
-  },
-  modalBody: {
-    marginBottom: 24,
-  },
-  modalText: {
-    fontSize: 16,
-    color: '#333',
-    textAlign: 'center',
-    lineHeight: 24,
-  },
-  modalAmount: {
-    fontWeight: 'bold',
-    color: '#4CAF50',
-    fontSize: 18,
-  },
-  modalMember: {
-    fontWeight: 'bold',
-    color: '#1565C0',
-  },
-  modalCampaign: {
-    fontSize: 14,
-    color: '#666',
-    textAlign: 'center',
-    marginTop: 8,
-    fontStyle: 'italic',
-  },
-  modalFooter: {
+  confirmRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
     gap: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF1F3',
   },
-  modalButton: {
+  confirmLabel: { fontSize: 13, color: '#78909C' },
+  confirmValue: { fontSize: 14, fontWeight: '700', color: '#263238', flexShrink: 1, textAlign: 'right' },
+  modalButtons: { flexDirection: 'row', gap: 10, alignSelf: 'stretch' },
+  modalBtn: {
     flex: 1,
     paddingVertical: 12,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    flexDirection: 'row',
   },
-  modalCancelButton: {
-    backgroundColor: '#f5f5f5',
-    borderWidth: 1,
-    borderColor: '#ddd',
-  },
-  modalCancelButtonText: {
-    color: '#666',
-    fontWeight: '600',
-    fontSize: 16,
-  },
-  modalConfirmButton: {
-    backgroundColor: '#4CAF50',
-  },
-  modalConfirmButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 16,
-    marginLeft: 8,
-  },
+  modalBtnGhost: { backgroundColor: '#F1F3F4' },
+  modalBtnGhostText: { color: '#546E7A', fontWeight: '700', fontSize: 15 },
+  modalBtnPrimary: { backgroundColor: '#2E7D32' },
+  modalBtnPrimaryText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
 });

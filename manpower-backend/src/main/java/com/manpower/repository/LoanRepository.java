@@ -68,6 +68,8 @@ public interface LoanRepository extends JpaRepository<Loan, String> {
     
     // Find all loans where a member is the guarantor (for capacity calculation)
     List<Loan> findByGuarantorIdAndStatusIn(String guarantorId, List<String> statuses);
+
+    List<Loan> findByGroupIdAndStatusOrderByCreatedOnAsc(String groupId, String status);
     
     // Calculate total guarantee amount a member is currently liable for
     @Query("SELECT COALESCE(SUM(l.guarantorAmount), 0) FROM Loan l WHERE l.guarantor.id = ?1 AND l.status IN ('PENDING_GUARANTOR', 'APPROVED', 'ACTIVE', 'PENDING', 'OVERDUE')")

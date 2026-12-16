@@ -10,26 +10,17 @@ import {
   Image,
   TextInput,
   Platform,
+  useWindowDimensions, 
+  Modal,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { AuthContext } from '../../../app/_layout';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+
 
 interface Member {
   id: string;
@@ -75,6 +66,8 @@ interface Group {
 export default function GroupContributionsScreen() {
   const router = useRouter();
   const { setUserRole } = useContext(AuthContext)!;
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;  
   const [groups, setGroups] = useState<Group[]>([]);
   const [filteredGroups, setFilteredGroups] = useState<Group[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,6 +77,9 @@ export default function GroupContributionsScreen() {
   const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
   const [uniqueMembers, setUniqueMembers] = useState<Map<string, Member>>(new Map());
   const [availableYears, setAvailableYears] = useState<string[]>([]);
+    const [popup, setPopup] = useState<{ title: string; message: string } | null>(null);
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
+  const [picker, setPicker] = useState<null | 'member' | 'year'>(null);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -322,167 +318,83 @@ export default function GroupContributionsScreen() {
     return member ? `${member.firstName} ${member.lastName}` : 'Select Member';
   };
 
-  const showMemberFilterOptions = () => {
-    const memberOptions = Array.from(uniqueMembers.values()).map(m => ({
-      id: m.id,
-      name: `${m.firstName} ${m.lastName}`
-    }));
-    
-    const buttons = [
-      { text: 'All Members', onPress: () => setSelectedMemberId('all') },
-      ...memberOptions.map(m => ({
-        text: m.name,
-        onPress: () => setSelectedMemberId(m.id)
-      })),
-      { text: 'Cancel', onPress: () => {}, style: 'cancel' as const }
-    ];
-    
-    if (Platform.OS === 'web') {
-      const options = memberOptions.map(m => `${m.name}`).join('\n');
-      const result = window.prompt(`Select Member:\n${options}\n\nType the member name exactly as shown:`);
-      if (result) {
-        const foundMember = memberOptions.find(m => m.name.toLowerCase() === result.toLowerCase());
-        if (foundMember) {
-          setSelectedMemberId(foundMember.id);
-        } else if (result.toLowerCase() === 'all members') {
-          setSelectedMemberId('all');
-        } else {
-          showAlert('Invalid Selection', 'Please select a valid member from the list');
-        }
-      }
-    } else {
-      const Alert = require('react-native').Alert;
-      Alert.alert(
-        'Select Member',
-        'Choose a member to filter contributions',
-        buttons,
-        { cancelable: true }
-      );
-    }
-  };
+    const showMemberFilterOptions = () => setPicker('member');
+  const showYearFilterOptions = () => setPicker('year');
 
-  const showYearFilterOptions = () => {
-    const yearButtons = [
-      { text: 'All Years', onPress: () => setSelectedYear('all') },
-      ...availableYears.map(year => ({
-        text: year,
-        onPress: () => setSelectedYear(year)
-      })),
-      { text: 'Cancel', onPress: () => {}, style: 'cancel' as const }
-    ];
-    
-    if (Platform.OS === 'web') {
-      const options = availableYears.join('\n');
-      const result = window.prompt(`Select Year:\n${options}\n\nType the year:`);
-      if (result) {
-        if (result.toLowerCase() === 'all years') {
-          setSelectedYear('all');
-        } else if (availableYears.includes(result)) {
-          setSelectedYear(result);
-        } else {
-          showAlert('Invalid Selection', 'Please select a valid year from the list');
-        }
-      }
-    } else {
-      const Alert = require('react-native').Alert;
-      Alert.alert(
-        'Select Year',
-        'Choose a year to filter contributions',
-        yearButtons,
-        { cancelable: true }
-      );
-    }
+  const pickerOptions =
+    picker === 'member'
+      ? [{ id: 'all', label: 'All Members' }, ...Array.from(uniqueMembers.values()).map((m) => ({ id: m.id, label: `${m.firstName} ${m.lastName}` }))]
+      : [{ id: 'all', label: 'All Years' }, ...availableYears.map((y) => ({ id: y, label: y }))];
+  const pickerSelected = picker === 'member' ? selectedMemberId : selectedYear;
+  const choosePickerOption = (id: string) => {
+    if (picker === 'member') setSelectedMemberId(id);
+    else setSelectedYear(id);
+    setPicker(null);
   };
+  const hasFilters = selectedYear !== 'all' || selectedMemberId !== 'all' || showPendingOnly || !!searchQuery;
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.headerContainer}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image
-            source={require('../../../assets/images/logo.png')}
-            style={styles.logo}
-          />
-          <View style={styles.appTitleContainer}>
-            <Text style={styles.titleBlack}>MAN</Text>
-            <Text style={styles.titleGreen}>POWER</Text>
-          </View>
-        </View>
-
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.headerButtonText}>← Home</Text>
-        </TouchableOpacity>
-      </View>
-
-      <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.screenTitle}>Group Contributions</Text>
-        
-        <View style={{ alignItems: 'flex-end', marginBottom: 8 }}>
-          <TouchableOpacity
-            style={styles.reportButton}
-            onPress={() => router.push('/(groupadmin)/contribution-report')}
-          >
-            <Text style={styles.reportButtonText}>📊 View Detailed Report</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.filterRow}>
-          <View style={styles.searchWrapper}>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search..."
-              placeholderTextColor="#999"
-              value={searchQuery}
-              onChangeText={setSearchQuery}
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={styles.logo}
             />
+            <View style={styles.appTitleContainer}>
+              <Text style={styles.titleBlack}>MAN</Text>
+              <Text style={styles.titleGreen}>POWER</Text>
+            </View>
           </View>
 
-          <TouchableOpacity 
-            style={styles.filterWrapper}
-            onPress={showMemberFilterOptions}
-          >
-            <View style={styles.filterButton}>
-              <Text style={styles.filterButtonLabel}>Member</Text>
-              <Text style={styles.filterButtonValue} numberOfLines={1}>
-                {getSelectedMemberName()}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity 
-            style={styles.filterWrapper}
-            onPress={showYearFilterOptions}
-          >
-            <View style={styles.filterButton}>
-              <Text style={styles.filterButtonLabel}>Year</Text>
-              <Text style={styles.filterButtonValue}>
-                {selectedYear === 'all' ? 'All Years' : selectedYear}
-              </Text>
-            </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.headerButtonText}>← Home</Text>
           </TouchableOpacity>
         </View>
+      )}
 
-        <TouchableOpacity
-          style={[styles.toggleButton, showPendingOnly && styles.toggleButtonActive]}
-          onPress={() => setShowPendingOnly(!showPendingOnly)}
-        >
-          <Text style={[styles.toggleText, showPendingOnly && styles.toggleTextActive]}>
-            {showPendingOnly ? '📋 Showing Pending Only' : '🔽 Show Pending Only'}
-          </Text>
-        </TouchableOpacity>
-
-        {(selectedYear !== 'all' || selectedMemberId !== 'all' || showPendingOnly || searchQuery) && (
-          <TouchableOpacity
-            style={styles.resetButton}
-            onPress={() => {
-              setSelectedYear('all');
-              setSelectedMemberId('all');
-              setShowPendingOnly(false);
-              setSearchQuery('');
-            }}
-          >
-            <Text style={styles.resetButtonText}>🔄 Reset All Filters</Text>
+      <ScrollView contentContainerStyle={[styles.container, isDesktop && styles.containerDesktop]}>
+        {/* <Text style={styles.screenTitle}>Group Contributions</Text> */}
+        
+                <View style={styles.toolbar}>
+          <TextInput
+            style={[styles.searchInput, styles.toolbarSearch, { flexBasis: isDesktop ? 220 : '100%' }]}
+            placeholder="🔍 Search..."
+            placeholderTextColor="#999"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          <TouchableOpacity style={styles.chip} onPress={showMemberFilterOptions}>
+            <Text style={styles.chipText} numberOfLines={1}>👤 {getSelectedMemberName()}</Text>
           </TouchableOpacity>
-        )}
+          <TouchableOpacity style={styles.chip} onPress={showYearFilterOptions}>
+            <Text style={styles.chipText}>📅 {selectedYear === 'all' ? 'All Years' : selectedYear}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.chip, showPendingOnly && styles.chipActive]}
+            onPress={() => setShowPendingOnly(!showPendingOnly)}
+          >
+            <Text style={[styles.chipText, showPendingOnly && styles.chipTextActive]}>⏳ Pending only</Text>
+          </TouchableOpacity>
+          {hasFilters && (
+            <TouchableOpacity
+              style={[styles.chip, styles.chipReset]}
+              onPress={() => {
+                setSelectedYear('all');
+                setSelectedMemberId('all');
+                setShowPendingOnly(false);
+                setSearchQuery('');
+              }}
+            >
+              <Text style={styles.chipText}>✕ Reset</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.reportBtn} onPress={() => router.push('/(groupadmin)/contribution-report')}>
+            <Text style={styles.reportBtnText}>📊 Report</Text>
+          </TouchableOpacity>
+        </View>
 
         {loading ? (
           <ActivityIndicator size="large" color="#2196F3" />
@@ -517,51 +429,25 @@ export default function GroupContributionsScreen() {
               
               return (
                 <View key={group.id} style={styles.groupCard}>
-                  <Text style={styles.groupTitle}>{group.groupName}</Text>
+                  <Text style={styles.groupTitle}>{group.groupName}'s Contributions</Text>
                   
-                  <View style={styles.summaryRow}>
-                    <View style={styles.summaryItem}>
-                      <Text style={styles.summaryLabel}>Total Collected</Text>
-                      <Text style={[styles.summaryValue, styles.collectedValue]}>
-                        KES {group.totalAmount.toLocaleString()}
-                      </Text>
-                    </View>
-                    <View style={styles.summaryItem}>
-                      <Text style={styles.summaryLabel}>Pending</Text>
-                      <Text style={[styles.summaryValue, styles.pendingValue]}>
-                        KES {group.pendingAmount.toLocaleString()}
-                      </Text>
-                    </View>
-                    <View style={styles.summaryItem}>
-                      <Text style={styles.summaryLabel}>Overdue</Text>
-                      <Text style={[styles.summaryValue, styles.overdueValue]}>
-                        {group.overdueCount}
-                      </Text>
-                    </View>
+                                    <View style={styles.tileRow}>
+                    {[
+                      { label: 'Collected', value: `KES ${group.totalAmount.toLocaleString()}`, color: '#4CAF50' },
+                      { label: 'Pending', value: `KES ${group.pendingAmount.toLocaleString()}`, color: '#FF9800' },
+                      { label: 'Overdue', value: String(group.overdueCount), color: '#F44336' },
+                      { label: 'Expenses', value: `KES ${group.totalExpenses.toLocaleString()}`, color: '#F44336' },
+                      { label: 'Investments', value: `KES ${group.totalInvested.toLocaleString()}`, color: '#2196F3' },
+                      { label: 'Balance', value: `KES ${group.currentBalance.toLocaleString()}`, color: group.currentBalance >= 0 ? '#2E7D32' : '#D32F2F' },
+                    ].map((t) => (
+                      <View key={t.label} style={[styles.tile, { flexBasis: isDesktop ? '15%' : '30%' }]}>
+                        <Text style={styles.tileLabel}>{t.label}</Text>
+                        <Text style={[styles.tileValue, { color: t.color }]} numberOfLines={1} adjustsFontSizeToFit>
+                          {t.value}
+                        </Text>
+                      </View>
+                    ))}
                   </View>
-
-                  {/* ✅ Expenses - Simple display */}
-                  <Text style={styles.expensesText}>
-                    Total Expenses: KES {group.totalExpenses.toLocaleString()}
-                  </Text>
-
-                  {/* ✅ Investments - Simple display (just like expenses) */}
-                  <Text style={styles.investmentText}>
-                    Total Investments: KES {group.totalInvested.toLocaleString()}
-                  </Text>
-
-                  {/* ✅ Balance */}
-                  <Text style={[
-                    styles.balanceText,
-                    { color: group.currentBalance >= 0 ? '#2E7D32' : '#D32F2F' }
-                  ]}>
-                    Available Balance: KES {group.currentBalance.toLocaleString()}
-                  </Text>
-
-                  <View style={styles.historyHeader}>
-                    <Text style={styles.historyTitle}>Contribution History</Text>
-                  </View>
-
                   {group.contributions.length === 0 ? (
                     <Text style={styles.noContributions}>No contributions match the filters</Text>
                   ) : (
@@ -570,50 +456,31 @@ export default function GroupContributionsScreen() {
                         const statusBadge = getStatusBadge(contrib.status, contrib.isLate, contrib.dueDate);
                         
                         return (
-                          <View key={contrib.id} style={styles.contributionRow}>
-                            <View style={styles.contributionLeft}>
-                              <View style={styles.contributionHeader}>
-                                <Text style={styles.memberName}>
-                                  {contrib.member
-                                    ? `${contrib.member.firstName} ${contrib.member.lastName}`
-                                    : 'Unknown Member'}
-                                </Text>
-                                <View style={[styles.statusBadge, { backgroundColor: statusBadge.bgColor }]}>
-                                  <Text style={[styles.statusText, { color: statusBadge.color }]}>
-                                    {statusBadge.text}
-                                  </Text>
-                                </View>
-                              </View>
-                              
-                              <Text style={styles.dateText}>
-                                {contrib.status === 'Completed' ? 'Paid: ' : 'Due: '}
+                                                    <View key={contrib.id} style={styles.compactRow}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.compactName} numberOfLines={1}>
+                                {contrib.member
+                                  ? `${contrib.member.firstName} ${contrib.member.lastName}`
+                                  : 'Unknown Member'}
+                              </Text>
+                              <Text style={styles.compactMeta} numberOfLines={1}>
+                                {contrib.status === 'Completed' ? 'Paid ' : 'Due '}
                                 {formatDate(contrib.status === 'Completed' ? contrib.paymentDate : contrib.dueDate)}
+                                {contrib.status === 'Completed' && contrib.dueDate ? ` · due ${formatDate(contrib.dueDate)}` : ''}
+                                {` · ${contrib.paymentMethod || 'N/A'}`}
                               </Text>
-                              
-                              {contrib.dueDate && contrib.status === 'Completed' && (
-                                <Text style={styles.dueDateText}>
-                                  Original due: {formatDate(contrib.dueDate)}
-                                </Text>
-                              )}
-                              
-                              {contrib.isLate && contrib.penaltyApplied && contrib.penaltyApplied > 0 && (
+                              {contrib.isLate && contrib.penaltyApplied && contrib.penaltyApplied > 0 ? (
                                 <Text style={styles.penaltyText}>
-                                  ⚠️ Penalty: KES {contrib.penaltyApplied.toLocaleString()} (Late by {contrib.daysLate} days)
+                                  ⚠️ Penalty KES {contrib.penaltyApplied.toLocaleString()} (late {contrib.daysLate}d)
                                 </Text>
-                              )}
-                              
-                              <Text style={styles.paymentText}>
-                                Method: {contrib.paymentMethod || 'N/A'}
-                              </Text>
+                              ) : null}
                             </View>
-                            <View style={styles.contributionRight}>
-                              <Text style={[
-                                styles.amountText,
-                                contrib.status === 'Pending' && styles.pendingAmountText
-                              ]}>
-                                KES {contrib.amount.toLocaleString()}
-                              </Text>
+                            <View style={[styles.statusBadge, { backgroundColor: statusBadge.bgColor }]}>
+                              <Text style={[styles.statusText, { color: statusBadge.color }]}>{statusBadge.text}</Text>
                             </View>
+                            <Text style={[styles.compactAmount, contrib.status === 'Pending' && styles.pendingAmountText]}>
+                              KES {contrib.amount.toLocaleString()}
+                            </Text>
                           </View>
                         );
                       })}
@@ -633,6 +500,40 @@ export default function GroupContributionsScreen() {
           </>
         )}
       </ScrollView>
+
+            <Modal visible={!!picker} transparent animationType="fade" onRequestClose={() => setPicker(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{picker === 'member' ? 'Select member' : 'Select year'}</Text>
+            <ScrollView style={{ maxHeight: 320 }}>
+              {pickerOptions.map((o) => (
+                <TouchableOpacity
+                  key={o.id}
+                  style={[styles.optionRow, pickerSelected === o.id && styles.optionRowActive]}
+                  onPress={() => choosePickerOption(o.id)}
+                >
+                  <Text style={[styles.optionText, pickerSelected === o.id && styles.optionTextActive]}>{o.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setPicker(null)}>
+              <Text style={styles.popupCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtn} onPress={() => setPopup(null)}>
+              <Text style={styles.popupOkText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <GroupAdminBottomNav current="group-contributions" />
     </SafeAreaView>
@@ -671,7 +572,7 @@ const styles = StyleSheet.create({
     flex: 2,
   },
   searchInput: {
-    height: 45,
+    height: 38,
     borderColor: '#ddd',
     borderWidth: 1,
     borderRadius: 8,
@@ -967,4 +868,38 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 14,
   },
+    containerDesktop: { width: '100%', maxWidth: 1100, alignSelf: 'center' },
+
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 },
+  toolbarSearch: { flexGrow: 1 },
+  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DDD', maxWidth: 200 },
+  chipActive: { backgroundColor: '#2196F3', borderColor: '#2196F3' },
+  chipReset: { backgroundColor: '#FFF3E0', borderColor: '#FFB74D' },
+  chipText: { fontSize: 12, color: '#333', fontWeight: '600' },
+  chipTextActive: { color: '#FFFFFF' },
+  reportBtn: { backgroundColor: '#4CAF50', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 18, marginLeft: 'auto' },
+  reportBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 12 },
+
+  tileRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  tile: { flexGrow: 1, backgroundColor: '#F5F9FF', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 6, alignItems: 'center' },
+  tileLabel: { fontSize: 10, color: '#666', marginBottom: 2 },
+  tileValue: { fontSize: 13, fontWeight: 'bold' },
+
+  compactRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#F5F7FA', paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, marginBottom: 6 },
+  compactName: { fontSize: 13, fontWeight: 'bold', color: '#333' },
+  compactMeta: { fontSize: 11, color: '#666', marginTop: 1 },
+  compactAmount: { fontSize: 13, fontWeight: 'bold', color: '#333', minWidth: 90, textAlign: 'right' },
+
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupBtn: { backgroundColor: '#1976D2', paddingVertical: 10, borderRadius: 8, alignItems: 'center', marginTop: 10 },
+  popupCancel: { backgroundColor: '#EEEEEE' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  popupCancelText: { color: '#000000', fontWeight: 'bold', fontSize: 13 },
+  optionRow: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 8 },
+  optionRowActive: { backgroundColor: '#E3F2FD' },
+  optionText: { fontSize: 14, color: '#333' },
+  optionTextActive: { color: '#1565C0', fontWeight: 'bold' },
 });

@@ -10,12 +10,13 @@ import {
   Alert,
   Modal,
   RefreshControl,
+  TextInput,
+  useWindowDimensions,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
-const ORCHESTRATOR_URL = 'http://192.168.0.102:5000/api/v1';
+import { API_BASE_URL as BASE_URL, ORCHESTRATOR_URL } from '../../../utils/config';
 
 // ✅ UPDATED: DecisionLog interface with per-application rate fields
 interface DecisionLog {
@@ -68,7 +69,87 @@ interface DecisionLog {
   
   loanStatus?: string;
   loanId?: string;
+
+  // Human in the loop: what the group admin did with this AI decision
+  review?: LoanReviewInfo;
+  linkedLoan?: { id: string; status: string };
 }
+
+interface LoanReviewInfo {
+  id: number;
+  loanId: string;
+  decisionLogId: number | null;
+  reviewerId: string;
+  reviewerName?: string;
+  aiRecommendation?: string;
+  aiConfidence?: number;
+  aiRiskLevel?: string;
+  humanDecision: 'APPROVE' | 'DECLINE';
+  outcome: string; // AGREED_WITH_AI | OVERRIDDEN_TO_DECLINE | OVERTURNED_TO_APPROVE | NO_AI_DECISION
+  finalStatus: string;
+  reason?: string | null;
+  reviewedAt: string | number;
+}
+
+type ReviewFilter = 'ALL' | 'AWAITING_REVIEW' | 'AGREED_WITH_AI' | 'OVERRIDDEN_TO_DECLINE' | 'OVERTURNED_TO_APPROVE';
+
+interface HumanState {
+  key: string;
+  icon: string;
+  label: string;
+  detail: string;
+  color: string;
+}
+
+// Works out what the human side of an AI decision looks like right now
+const getHumanState = (log: DecisionLog): HumanState => {
+  const review = log.review;
+  if (review) {
+    const verb = review.humanDecision === 'APPROVE' ? 'approved' : 'declined';
+    switch (review.outcome) {
+      case 'AGREED_WITH_AI':
+        return { key: 'AGREED_WITH_AI', icon: '✅', label: `Admin agreed — ${verb}`, detail: 'The admin confirmed the AI decision.', color: '#10B981' };
+      case 'OVERRIDDEN_TO_DECLINE':
+        return { key: 'OVERRIDDEN_TO_DECLINE', icon: '🔻', label: 'Admin overrode AI — declined', detail: 'The AI approved, the admin declined.', color: '#F59E0B' };
+      case 'OVERTURNED_TO_APPROVE':
+        return { key: 'OVERTURNED_TO_APPROVE', icon: '🔺', label: 'Admin overturned AI — approved', detail: 'The AI rejected, the admin approved.', color: '#F59E0B' };
+      default:
+        return { key: 'NO_AI_DECISION', icon: '👤', label: `Admin ${verb}`, detail: 'There was no AI decision to compare with.', color: '#64748B' };
+    }
+  }
+
+  const status = log.linkedLoan?.status;
+  if (status === 'PENDING_ADMIN_REVIEW') {
+    return { key: 'AWAITING_REVIEW', icon: '⏳', label: 'Awaiting admin review', detail: 'No money moves until the admin decides.', color: '#3B82F6' };
+  }
+  if (status === 'PENDING_GUARANTOR') {
+    return { key: 'AWAITING_GUARANTOR', icon: '🤝', label: 'Awaiting guarantor', detail: 'The guarantor has not responded yet.', color: '#64748B' };
+  }
+  if (status) {
+    return {
+      key: 'NO_REVIEW_ON_RECORD',
+      icon: '📄',
+      label: 'No admin review on record',
+      detail: `The loan is ${status.replace(/_/g, ' ')}. This happened before admin review was introduced, or a guarantor declined.`,
+      color: '#64748B',
+    };
+  }
+  return { key: 'NO_APPLICATION', icon: '—', label: 'No loan application', detail: 'No loan was created from this AI decision yet.', color: '#94A3B8' };
+};
+
+const REVIEW_FILTERS: Array<{ key: ReviewFilter; label: string }> = [
+  { key: 'ALL', label: 'Any admin outcome' },
+  { key: 'AWAITING_REVIEW', label: '⏳ Awaiting' },
+  { key: 'AGREED_WITH_AI', label: '✅ Agreed' },
+  { key: 'OVERRIDDEN_TO_DECLINE', label: '🔻 Overridden' },
+  { key: 'OVERTURNED_TO_APPROVE', label: '🔺 Overturned' },
+];
+
+const MiniChip = ({ text, color, bg }: { text: string; color: string; bg?: string }) => (
+  <View style={[styles.miniChip, { backgroundColor: bg || '#F1F5F9' }]}>
+    <Text style={[styles.miniChipText, { color }]} numberOfLines={1}>{text}</Text>
+  </View>
+);
 
 // Cache for member names and discipline data
 const memberNameCache: Record<string, string> = {};
@@ -86,6 +167,23 @@ export default function DecisionLogsScreen() {
   
   const [filterDecision, setFilterDecision] = useState<'ALL' | 'APPROVE' | 'REJECT' | 'APPROVE_WITH_CAUTION'>('ALL');
   const [filterDiscipline, setFilterDiscipline] = useState<'ALL' | 'EXCELLENT' | 'GOOD' | 'FAIR' | 'POOR' | 'CRITICAL'>('ALL');
+  const [filterReview, setFilterReview] = useState<ReviewFilter>('ALL');
+  const [reviewDataError, setReviewDataError] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+
+  const { width } = useWindowDimensions();
+  const isWide = width >= 768;
+  const cardWidth: any = isWide ? '49.3%' : '100%';
+
+  // Phone: each filter group scrolls sideways. Desktop: groups wrap across the width.
+  const renderChipRow = (key: string, children: React.ReactNode) =>
+    isWide ? (
+      <View key={key} style={styles.chipGroupWide}>{children}</View>
+    ) : (
+      <ScrollView key={key} horizontal showsHorizontalScrollIndicator={false} style={styles.disciplineFilterRow}>
+        {children}
+      </ScrollView>
+    );
 
   const getDisciplineColor = (score?: number, level?: string) => {
     if (level === 'EXCELLENT' || (score && score >= 80)) return '#4CAF50';
@@ -269,6 +367,40 @@ export default function DecisionLogsScreen() {
     }
   };
 
+  // Admin reviews for this group + the loan each AI decision led to (matched by decision log id)
+  const fetchReviewData = async (adminId: string | null, groupId: string) => {
+    const reviewsByLog: Record<string, LoanReviewInfo> = {};
+    const loansByLog: Record<string, { id: string; status: string }> = {};
+    let ok = true;
+
+    try {
+      if (!adminId) throw new Error('No admin id');
+      const res = await fetch(`${BASE_URL}/loans/groups/${groupId}/reviews?reviewerId=${encodeURIComponent(adminId)}`);
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success || !Array.isArray(body.data)) throw new Error(body?.error || 'Reviews unavailable');
+      body.data.forEach((r: LoanReviewInfo) => {
+        if (r.decisionLogId != null) reviewsByLog[String(r.decisionLogId)] = r;
+      });
+    } catch (e) {
+      console.error('Error fetching loan reviews:', e);
+      ok = false;
+    }
+
+    try {
+      const res = await fetch(`${BASE_URL}/loans`);
+      if (res.ok) {
+        const loans = await res.json();
+        loans.forEach((l: any) => {
+          if (l.mlDecisionLogId != null) loansByLog[String(l.mlDecisionLogId)] = { id: l.id, status: l.status };
+        });
+      }
+    } catch (e) {
+      console.error('Error fetching loans for decision logs:', e);
+    }
+
+    return { reviewsByLog, loansByLog, ok };
+  };
+
   const fetchDecisionLogs = async () => {
     setLoading(true);
     try {
@@ -324,11 +456,25 @@ export default function DecisionLogsScreen() {
         })
       );
       
-      enrichedLogs.sort((a, b) => 
+      // Attach what the group admin decided to each AI decision
+      const adminId = groupAdminId || (await AsyncStorage.getItem('userId'));
+      const reviewData = userGroupId ? await fetchReviewData(adminId, userGroupId) : null;
+      setReviewDataError(reviewData ? !reviewData.ok : false);
+      const withReviews: DecisionLog[] = await Promise.all(
+        enrichedLogs.map(async (log) => {
+          const review = reviewData?.reviewsByLog[String(log.id)];
+          const linkedLoan = reviewData?.loansByLog[String(log.id)];
+          if (!review) return { ...log, linkedLoan };
+          const reviewerName = await fetchMemberName(review.reviewerId);
+          return { ...log, linkedLoan, review: { ...review, reviewerName } };
+        })
+      );
+
+      withReviews.sort((a, b) => 
         new Date(b.processedAt || '').getTime() - new Date(a.processedAt || '').getTime()
       );
       
-      setDecisionLogs(enrichedLogs);
+      setDecisionLogs(withReviews);
     } catch (err) {
       console.error('Error fetching decision logs:', err);
       setDecisionLogs([]);
@@ -371,6 +517,18 @@ export default function DecisionLogsScreen() {
     if (filterDiscipline !== 'ALL') {
       filtered = filtered.filter(log => log.contributionDisciplineLevel?.toUpperCase() === filterDiscipline);
     }
+    if (filterReview !== 'ALL') {
+      filtered = filtered.filter(log => getHumanState(log).key === filterReview);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(log =>
+        (log.memberName || '').toLowerCase().includes(q) ||
+        (log.loanReason || '').toLowerCase().includes(q) ||
+        (log.finalRecommendation || '').replace(/_/g, ' ').toLowerCase().includes(q) ||
+        String(log.requestedAmount ?? '').includes(q)
+      );
+    }
     return filtered;
   };
 
@@ -379,83 +537,95 @@ export default function DecisionLogsScreen() {
     setIsDetailModalVisible(true);
   };
 
-  const renderLogCard = (log: DecisionLog, index: number) => {
+      // One labelled cell: small title on top, value underneath
+  const renderStat = (label: string, value: string, color: string = '#1E293B') => (
+    <View style={[styles.statCell, { width: isWide ? '25%' : '50%' }]}>
+      <Text style={styles.statCellLabel}>{label}</Text>
+      <Text style={[styles.statCellValue, { color }]} numberOfLines={1}>{value}</Text>
+    </View>
+  );
+
+  // AI decision vs what the admin did, with titles
+  const renderHumanStrip = (log: DecisionLog) => {
+    const hs = getHumanState(log);
+    return (
+      <View style={[styles.humanStrip, { borderLeftColor: hs.color }]}>
+        <Text style={styles.humanStripLabel}>
+          AI decision:{' '}
+          <Text style={{ fontWeight: '700', color: getDecisionColor(log.finalRecommendation) }}>
+            {(log.finalRecommendation || 'UNKNOWN').replace(/_/g, ' ')}
+          </Text>
+        </Text>
+        <Text style={styles.humanStripLabel}>
+          Admin action:{' '}
+          <Text style={{ fontWeight: '700', color: hs.color }}>{hs.icon} {hs.label}</Text>
+        </Text>
+      </View>
+    );
+  };
+
+    const renderLogCard = (log: DecisionLog, index: number) => {
     const decisionColor = getDecisionColor(log.finalRecommendation);
     const disciplineColor = getDisciplineColor(log.contributionDisciplineScore, log.contributionDisciplineLevel);
     const riskColor = getRiskColor(log.loanRisk);
-    const usageColor = getUsageColor(log.eligibilityUsagePercentage);
-    
+
     return (
-      <TouchableOpacity key={log.id || index} style={styles.logCard} onPress={() => showDetail(log)}>
-        <View style={styles.logCardHeader}>
+      <TouchableOpacity key={log.id || index} style={[styles.logCard, { width: cardWidth }]} onPress={() => showDetail(log)}>
+        {/* Who + when + AI verdict */}
+        <View style={styles.cardTopRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardName} numberOfLines={1}>
+              {log.memberName || log.memberId?.substring(0, 8) + '...'}
+            </Text>
+            <Text style={styles.logDate}>
+              Applied on {log.processedAt ? new Date(log.processedAt).toLocaleDateString() : 'N/A'}
+            </Text>
+          </View>
           <View style={[styles.decisionBadge, { backgroundColor: decisionColor + '20' }]}>
             <Text style={[styles.decisionBadgeText, { color: decisionColor }]}>
-              {log.finalRecommendation?.replace('_', ' ') || 'UNKNOWN'}
-            </Text>
-          </View>
-          <Text style={styles.logDate}>
-            {log.processedAt ? new Date(log.processedAt).toLocaleDateString() : 'N/A'}
-          </Text>
-        </View>
-        
-        <View style={styles.logCardBody}>
-          <Text style={styles.logMemberName} numberOfLines={1}>
-            👤 {log.memberName || log.memberId?.substring(0, 8) + '...'}
-          </Text>
-          <Text style={styles.logAmount}>
-            💰 KES {log.requestedAmount?.toLocaleString() || '0'}
-          </Text>
-          <Text style={styles.logReason} numberOfLines={2}>
-            📝 {log.loanReason || 'No reason provided'}
-          </Text>
-        </View>
-        
-        {/* ✅ NEW: Show usage percentage */}
-        {log.eligibilityUsagePercentage !== undefined && (
-          <View style={styles.usageRow}>
-            <Text style={[styles.usageText, { color: usageColor }]}>
-              📊 Used {log.eligibilityUsagePercentage}% of limit
-            </Text>
-          </View>
-        )}
-        
-        {/* ✅ NEW: Show early payment indicator */}
-        {log.earlyPaymentCount && log.earlyPaymentCount > 0 && (
-          <View style={styles.earlyBadge}>
-            <Text style={styles.earlyBadgeText}>
-              ⚡ Early payer: {log.earlyPaymentCount}x (avg {Math.round(log.avgDaysEarly || 0)} days early)
-            </Text>
-          </View>
-        )}
-        
-        <View style={styles.scoresRow}>
-          <View style={[styles.scoreBadge, { backgroundColor: disciplineColor + '20' }]}>
-            <Text style={[styles.scoreBadgeText, { color: disciplineColor }]}>
-              📊 {log.contributionDisciplineLevel || 'UNKNOWN'}
-              {log.contributionDisciplineScore ? ` (${log.contributionDisciplineScore})` : ''}
-            </Text>
-          </View>
-          <View style={[styles.scoreBadge, { backgroundColor: riskColor + '20' }]}>
-            <Text style={[styles.scoreBadgeText, { color: riskColor }]}>
-              ⚠️ {log.loanRisk || 'N/A'}
+              {(log.finalRecommendation || 'UNKNOWN').replace(/_/g, ' ')}
             </Text>
           </View>
         </View>
-        
-        {log.contributionFlags && log.contributionFlags.length > 0 && (
-          <View style={styles.flagsRow}>
-            {log.contributionFlags.slice(0, 2).map((flag, i) => (
-              <Text key={i} style={[styles.flagText, flag.includes('✅') && styles.positiveFlag]} numberOfLines={1}>
-                {flag.includes('✅') ? '✅ ' : '🚩 '}{flag.replace('✅', '').trim()}
+
+        {/* Purpose of the loan */}
+        <Text style={styles.logReason} numberOfLines={1}>
+          Purpose: {log.loanReason || 'No reason provided'}
+        </Text>
+
+        {isWide ? (
+          <>
+            {/* Key numbers, each with a title */}
+            <View style={styles.statGrid}>
+              {renderStat('Amount requested', `KES ${log.requestedAmount?.toLocaleString() || '0'}`)}
+              {renderStat('Risk level', log.loanRisk || 'N/A', riskColor)}
+              {renderStat(
+                'Contribution discipline',
+                `${log.contributionDisciplineLevel || 'N/A'}${log.contributionDisciplineScore != null ? ` (${log.contributionDisciplineScore}/100)` : ''}`,
+                disciplineColor
+              )}
+              {renderStat('AI confidence', `${((log.finalConfidence || 0) * 100).toFixed(0)}%`)}
+            </View>
+
+            {renderHumanStrip(log)}
+          </>
+        ) : (
+          <>
+            {/* Phone: only the essentials. Everything else is in the detail modal. */}
+            <View style={styles.statGrid}>
+              {renderStat('Amount requested', `KES ${log.requestedAmount?.toLocaleString() || '0'}`)}
+              {renderStat('Risk level', log.loanRisk || 'N/A', riskColor)}
+            </View>
+            <View style={[styles.humanStrip, { borderLeftColor: getHumanState(log).color }]}>
+              <Text style={styles.humanStripLabel} numberOfLines={1}>
+                Admin action:{' '}
+                <Text style={{ fontWeight: '700', color: getHumanState(log).color }}>
+                  {getHumanState(log).icon} {getHumanState(log).label}
+                </Text>
               </Text>
-            ))}
-          </View>
+            </View>
+          </>
         )}
-        
-        <View style={styles.logCardFooter}>
-          <Text style={styles.footerText}>💹 Interest: {getInterestRate(log)}</Text>
-          <Text style={styles.footerText}>🎯 Confidence: {((log.finalConfidence || 0) * 100).toFixed(0)}%</Text>
-        </View>
       </TouchableOpacity>
     );
   };
@@ -467,46 +637,95 @@ export default function DecisionLogsScreen() {
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
           <Text style={styles.backButtonText}>← Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>📋 AI Decision Logs</Text>
+        <Text style={styles.headerTitle}>📋 Decision Logs</Text>
         <View style={styles.headerSpacer} />
       </View>
 
-      <View style={styles.filterContainer}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <TouchableOpacity style={[styles.filterChip, filterDecision === 'ALL' && styles.filterChipActive]} onPress={() => { setFilterDecision('ALL'); setFilterDiscipline('ALL'); }}>
-            <Text style={[styles.filterChipText, filterDecision === 'ALL' && styles.filterChipTextActive]}>All</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.filterChip, filterDecision === 'APPROVE' && styles.filterChipActive, { borderColor: '#4CAF50' }]} onPress={() => setFilterDecision('APPROVE')}>
-            <Text style={[styles.filterChipText, filterDecision === 'APPROVE' && { color: '#4CAF50' }]}>✅ Approved</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.filterChip, filterDecision === 'APPROVE_WITH_CAUTION' && styles.filterChipActive, { borderColor: '#FF9800' }]} onPress={() => setFilterDecision('APPROVE_WITH_CAUTION')}>
-            <Text style={[styles.filterChipText, filterDecision === 'APPROVE_WITH_CAUTION' && { color: '#FF9800' }]}>⚠️ With Caution</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.filterChip, filterDecision === 'REJECT' && styles.filterChipActive, { borderColor: '#F44336' }]} onPress={() => setFilterDecision('REJECT')}>
-            <Text style={[styles.filterChipText, filterDecision === 'REJECT' && { color: '#F44336' }]}>❌ Rejected</Text>
-          </TouchableOpacity>
-        </ScrollView>
-        
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.disciplineFilterRow}>
-          {['ALL', 'EXCELLENT', 'GOOD', 'FAIR', 'POOR', 'CRITICAL'].map(level => (
-            <TouchableOpacity key={level} style={[styles.filterChipSmall, filterDiscipline === level && styles.filterChipSmallActive, { borderColor: getDisciplineColor(undefined, level) }]} onPress={() => setFilterDiscipline(level as any)}>
-              <Text style={[styles.filterChipSmallText, filterDiscipline === level && { color: getDisciplineColor(undefined, level) }]}>{level === 'ALL' ? 'All Levels' : level}</Text>
-            </TouchableOpacity>
+            <View style={styles.filterContainer}>
+        <View style={[styles.page, isWide && styles.filtersWide]}>
+          {renderChipRow('decision', (
+            <>
+              <TouchableOpacity style={[styles.filterChip, filterDecision === 'ALL' && styles.filterChipActive]} onPress={() => { setFilterDecision('ALL'); setFilterDiscipline('ALL'); setFilterReview('ALL'); }}>
+                <Text style={[styles.filterChipText, filterDecision === 'ALL' && styles.filterChipTextActive]}>All</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.filterChip, filterDecision === 'APPROVE' && styles.filterChipActive, { borderColor: '#4CAF50' }]} onPress={() => setFilterDecision('APPROVE')}>
+                <Text style={[styles.filterChipText, filterDecision === 'APPROVE' && { color: '#4CAF50' }]}>✅ Approved</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.filterChip, filterDecision === 'APPROVE_WITH_CAUTION' && styles.filterChipActive, { borderColor: '#FF9800' }]} onPress={() => setFilterDecision('APPROVE_WITH_CAUTION')}>
+                <Text style={[styles.filterChipText, filterDecision === 'APPROVE_WITH_CAUTION' && { color: '#FF9800' }]}>⚠️ With Caution</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.filterChip, filterDecision === 'REJECT' && styles.filterChipActive, { borderColor: '#F44336' }]} onPress={() => setFilterDecision('REJECT')}>
+                <Text style={[styles.filterChipText, filterDecision === 'REJECT' && { color: '#F44336' }]}>❌ Rejected</Text>
+              </TouchableOpacity>
+            </>
           ))}
-        </ScrollView>
+
+          {renderChipRow('discipline', (
+            <>
+              {['ALL', 'EXCELLENT', 'GOOD', 'FAIR', 'POOR', 'CRITICAL'].map(level => (
+                <TouchableOpacity key={level} style={[styles.filterChipSmall, filterDiscipline === level && styles.filterChipSmallActive, { borderColor: getDisciplineColor(undefined, level) }]} onPress={() => setFilterDiscipline(level as any)}>
+                  <Text style={[styles.filterChipSmallText, filterDiscipline === level && { color: getDisciplineColor(undefined, level) }]}>{level === 'ALL' ? 'All Levels' : level}</Text>
+                </TouchableOpacity>
+              ))}
+            </>
+          ))}
+
+          {renderChipRow('review', (
+            <>
+              {REVIEW_FILTERS.map(f => (
+                <TouchableOpacity
+                  key={f.key}
+                  style={[styles.filterChipSmall, filterReview === f.key && styles.filterChipSmallActive, { borderColor: '#3B82F6' }]}
+                  onPress={() => setFilterReview(f.key)}
+                >
+                  <Text style={[styles.filterChipSmallText, filterReview === f.key && { color: '#3B82F6' }]}>{f.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </>
+          ))}
+        </View>
       </View>
 
-      <View style={styles.statsBar}>
+      <View style={[styles.statsBar, styles.page]}>
         <View style={styles.statItem}><Text style={styles.statNumber}>{decisionLogs.length}</Text><Text style={styles.statLabel}>Total Logs</Text></View>
         <View style={styles.statItem}><Text style={[styles.statNumber, { color: '#4CAF50' }]}>{decisionLogs.filter(l => l.finalRecommendation === 'APPROVE').length}</Text><Text style={styles.statLabel}>Approved</Text></View>
         <View style={styles.statItem}><Text style={[styles.statNumber, { color: '#F44336' }]}>{decisionLogs.filter(l => l.finalRecommendation === 'REJECT').length}</Text><Text style={styles.statLabel}>Rejected</Text></View>
         <View style={styles.statItem}><Text style={[styles.statNumber, { color: '#FF9800' }]}>{decisionLogs.filter(l => l.finalRecommendation?.includes('CAUTION')).length}</Text><Text style={styles.statLabel}>Caution</Text></View>
+        <View style={styles.statItem}><Text style={[styles.statNumber, { color: '#F59E0B' }]}>{decisionLogs.filter(l => { const k = getHumanState(l).key; return k === 'OVERRIDDEN_TO_DECLINE' || k === 'OVERTURNED_TO_APPROVE'; }).length}</Text><Text style={styles.statLabel}>Overruled</Text></View>
+      </View>
+
+      {reviewDataError && (
+        <View style={styles.reviewBanner}>
+          <Text style={styles.reviewBannerText}>
+            ⚠️ Admin decisions could not be loaded, so reviews may be missing below. Pull down to refresh.
+          </Text>
+        </View>
+      )}
+
+            <View style={[styles.searchWrap, styles.page]}>
+        <View style={styles.searchBox}>
+          <Text style={styles.searchIcon}>🔍</Text>
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search by name, purpose, amount or decision"
+            placeholderTextColor="#94A3B8"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+              <Text style={styles.searchClear}>✕</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {loading ? (
         <ActivityIndicator size="large" color="#8B5CF6" style={styles.loader} />
       ) : (
-        <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
+        <ScrollView style={styles.scrollView} contentContainerStyle={[styles.scrollContent, styles.page]} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
           {getFilteredLogs().length === 0 ? (
             <View style={styles.emptyState}>
               <Text style={styles.emptyEmoji}>📋</Text>
@@ -514,7 +733,9 @@ export default function DecisionLogsScreen() {
               <Text style={styles.emptySubtext}>Logs will appear when AI processes loan requests</Text>
             </View>
           ) : (
-            getFilteredLogs().map((log, index) => renderLogCard(log, index))
+            <View style={styles.cardGrid}>
+              {getFilteredLogs().map((log, index) => renderLogCard(log, index))}
+            </View>
           )}
         </ScrollView>
       )}
@@ -522,7 +743,7 @@ export default function DecisionLogsScreen() {
       {/* Detail Modal */}
       <Modal animationType="slide" transparent={true} visible={isDetailModalVisible} onRequestClose={() => setIsDetailModalVisible(false)}>
         <View style={styles.modalOverlay}>
-          <View style={styles.detailModal}>
+          <View style={[styles.detailModal, !isWide && { padding: 14 }]}>
             <ScrollView showsVerticalScrollIndicator={true}>
               <Text style={styles.detailTitle}>📋 Decision Details</Text>
               {selectedLog && (
@@ -533,6 +754,65 @@ export default function DecisionLogsScreen() {
                     <Text style={styles.detailReason}>{selectedLog.decisionReasoning}</Text>
                     <Text style={styles.detailConfidence}>Confidence: {((selectedLog.finalConfidence || 0) * 100).toFixed(0)}%</Text>
                   </View>
+
+                  {(() => {
+                    const hs = getHumanState(selectedLog);
+                    const review = selectedLog.review;
+                    const aiColor = getDecisionColor(selectedLog.finalRecommendation);
+                    return (
+                      <View style={styles.compareSection}>
+                        <Text style={styles.detailSectionTitle}>⚖️ AI vs Group Admin</Text>
+                                                <View style={[styles.compareRow, !isWide && styles.compareRowStacked]}>
+                          <View style={[styles.compareCol, !isWide && styles.compareColCompact, { borderColor: aiColor }]}>
+                            <Text style={[styles.compareColTitle, !isWide && styles.compareColTitleCompact]}>🤖 AI</Text>
+                            <Text style={[styles.compareDecision, !isWide && styles.compareDecisionCompact, { color: aiColor }]}>
+                              {(selectedLog.finalRecommendation || 'N/A').replace(/_/g, ' ')}
+                            </Text>
+                            <Text style={[styles.compareMeta, !isWide && styles.compareMetaCompact]}>
+                              {((selectedLog.finalConfidence || 0) * 100).toFixed(0)}% confidence
+                            </Text>
+                            <Text style={[styles.compareMeta, !isWide && styles.compareMetaCompact]}>
+                              {selectedLog.loanRisk || 'N/A'} risk
+                            </Text>
+                          </View>
+                          <View style={[styles.compareCol, !isWide && styles.compareColCompact, { borderColor: hs.color }]}>
+                            <Text style={[styles.compareColTitle, !isWide && styles.compareColTitleCompact]}>👤 Group admin</Text>
+                            {review ? (
+                              <>
+                                <Text style={[styles.compareDecision, !isWide && styles.compareDecisionCompact, { color: review.humanDecision === 'APPROVE' ? '#10B981' : '#EF4444' }]}>
+                                  {review.humanDecision === 'APPROVE' ? 'APPROVED' : 'DECLINED'}
+                                </Text>
+                                <Text style={[styles.compareMeta, !isWide && styles.compareMetaCompact]}>by {review.reviewerName || 'Group admin'}</Text>
+                                <Text style={[styles.compareMeta, !isWide && styles.compareMetaCompact]}>{new Date(review.reviewedAt).toLocaleString()}</Text>
+                              </>
+                            ) : (
+                              <>
+                                <Text style={[styles.compareDecision, { color: hs.color, fontSize: isWide ? 15 : 12 }]}>{hs.label}</Text>
+                                <Text style={[styles.compareMeta, !isWide && styles.compareMetaCompact]}>
+  {hs.detail}
+</Text>
+                              </>
+                            )}
+                          </View>
+                        </View>
+
+                        {review && (
+                          <View style={[styles.outcomeBanner, { backgroundColor: hs.color + '20' }]}>
+                            <Text style={[styles.outcomeText, { color: hs.color }]}>{hs.icon} {hs.label}</Text>
+                          </View>
+                        )}
+                        {review && !!review.reason && (
+                          <View style={styles.reasonBox}>
+                            <Text style={styles.reasonTitle}>Admin’s reason</Text>
+                            <Text style={styles.reasonText}>{review.reason}</Text>
+                          </View>
+                        )}
+                        {review && !review.reason && (
+                          <Text style={styles.compareMeta}>No reason recorded (the admin agreed with the AI).</Text>
+                        )}
+                      </View>
+                    );
+                  })()}
 
                   <View style={[styles.detailSection, { backgroundColor: getDisciplineColor(selectedLog.contributionDisciplineScore, selectedLog.contributionDisciplineLevel) + '15' }]}>
                     <Text style={styles.detailSectionTitle}>📊 Contribution Discipline</Text>
@@ -662,8 +942,15 @@ const styles = StyleSheet.create({
   backButtonText: { fontSize: 16, color: '#8B5CF6', fontWeight: '600' },
   headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#1E293B' },
   headerSpacer: { width: 60 },
+
+  // Page width (keeps desktop from stretching edge to edge)
+  page: { width: '100%', maxWidth: 1200, alignSelf: 'center' },
+
+  // Filters
   filterContainer: { paddingHorizontal: 12, paddingTop: 10, backgroundColor: '#FFFFFF' },
-  filterChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0', marginRight: 8, backgroundColor: '#F8FAFC' },
+  filtersWide: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 8, paddingBottom: 10 },
+  chipGroupWide: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 6, paddingRight: 8, marginRight: 10, borderRightWidth: 1, borderRightColor: '#E2E8F0' },
+  filterChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0', marginRight: 6, backgroundColor: '#F8FAFC' },
   filterChipActive: { backgroundColor: '#8B5CF615', borderColor: '#8B5CF6' },
   filterChipText: { fontSize: 12, color: '#64748B', fontWeight: '500' },
   filterChipTextActive: { color: '#8B5CF6', fontWeight: '700' },
@@ -671,10 +958,13 @@ const styles = StyleSheet.create({
   filterChipSmall: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 15, borderWidth: 1, borderColor: '#E2E8F0', marginRight: 6, backgroundColor: '#F8FAFC' },
   filterChipSmallActive: { backgroundColor: '#F1F5F9' },
   filterChipSmallText: { fontSize: 11, color: '#64748B', fontWeight: '500' },
-  statsBar: { flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 12, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', marginBottom: 4 },
+
+  // Stats
+  statsBar: { flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 8, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', marginBottom: 4 },
   statItem: { alignItems: 'center' },
-  statNumber: { fontSize: 18, fontWeight: 'bold', color: '#8B5CF6' },
+  statNumber: { fontSize: 16, fontWeight: 'bold', color: '#8B5CF6' },
   statLabel: { fontSize: 10, color: '#64748B', marginTop: 2 },
+
   loader: { marginTop: 50 },
   scrollView: { flex: 1 },
   scrollContent: { padding: 12, paddingBottom: 30 },
@@ -682,27 +972,27 @@ const styles = StyleSheet.create({
   emptyEmoji: { fontSize: 48, marginBottom: 12 },
   emptyText: { fontSize: 16, fontWeight: '600', color: '#64748B' },
   emptySubtext: { fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center' },
-  logCard: { backgroundColor: '#FFFFFF', borderRadius: 12, padding: 14, marginBottom: 10, elevation: 2, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 3 },
-  logCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  decisionBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
-  decisionBadgeText: { fontSize: 12, fontWeight: '700' },
-  logDate: { fontSize: 11, color: '#94A3B8' },
-  logCardBody: { marginBottom: 8 },
-  logMemberName: { fontSize: 13, color: '#64748B', marginBottom: 2, fontWeight: '600' },
-  logAmount: { fontSize: 16, fontWeight: 'bold', color: '#1E293B', marginBottom: 2 },
-  logReason: { fontSize: 12, color: '#64748B', fontStyle: 'italic' },
-  usageRow: { marginBottom: 6 },
-  usageText: { fontSize: 11, fontWeight: '500' },
-  earlyBadge: { backgroundColor: '#E8F5E9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, marginBottom: 6, alignSelf: 'flex-start' },
-  earlyBadgeText: { fontSize: 10, color: '#4CAF50', fontWeight: '600' },
-  scoresRow: { flexDirection: 'row', gap: 8, marginBottom: 6 },
-  scoreBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
-  scoreBadgeText: { fontSize: 11, fontWeight: '600' },
-  flagsRow: { marginBottom: 6 },
-  flagText: { fontSize: 10, color: '#F44336', marginBottom: 1 },
-  positiveFlag: { color: '#4CAF50' },
-  logCardFooter: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingTop: 8 },
-  footerText: { fontSize: 11, color: '#64748B' },
+
+  // Compact cards
+  cardGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  logCard: { backgroundColor: '#FFFFFF', borderRadius: 10, padding: 10, elevation: 2, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 3 },
+  cardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  cardName: { fontSize: 14, fontWeight: '700', color: '#1E293B' },
+  decisionBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+  decisionBadgeText: { fontSize: 10, fontWeight: '700' },
+  logDate: { fontSize: 10, color: '#94A3B8', marginTop: 2 },
+  logReason: { fontSize: 11, color: '#64748B', fontStyle: 'italic', marginTop: 6 },
+
+  // Labelled stats on the card
+  statGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, rowGap: 8 },
+  statCell: { paddingRight: 6 },
+  statCellLabel: { fontSize: 10, color: '#94A3B8', marginBottom: 2 },
+  statCellValue: { fontSize: 13, fontWeight: '700' },
+
+  humanStrip: { backgroundColor: '#F8FAFC', borderLeftWidth: 3, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 8, marginTop: 10, gap: 2 },
+  humanStripLabel: { fontSize: 11, color: '#475569' },
+
+  // Details modal
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 16 },
   detailModal: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20, maxHeight: '85%' },
   detailTitle: { fontSize: 20, fontWeight: 'bold', color: '#1E293B', marginBottom: 15, textAlign: 'center' },
@@ -726,4 +1016,35 @@ const styles = StyleSheet.create({
   impactText: { fontSize: 12, color: '#555', lineHeight: 16 },
   closeDetailButton: { backgroundColor: '#8B5CF6', padding: 14, borderRadius: 10, alignItems: 'center', marginTop: 10 },
   closeDetailButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+
+  // AI vs Group admin boxes
+  compareSection: { backgroundColor: '#FFFFFF', borderRadius: 10, padding: 12, marginBottom: 10, borderWidth: 1, borderColor: '#E2E8F0' },
+  compareRow: { flexDirection: 'row' },
+  compareCol: { flex: 1, borderWidth: 2, borderRadius: 10, padding: 10, marginHorizontal: 3, backgroundColor: '#F8FAFC' },
+  compareColTitle: { fontSize: 12, fontWeight: '700', color: '#64748B', marginBottom: 6 },
+  compareDecision: { fontSize: 17, fontWeight: 'bold', marginBottom: 4 },
+  compareMeta: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  // Phone-only compact versions
+  compareRowStacked: { flexDirection: 'column', alignItems: 'stretch' },
+    compareColCompact: { flex: undefined, flexGrow: 0, flexShrink: 0, flexBasis: 'auto', padding: 10, borderWidth: 1, marginHorizontal: 0, marginBottom: 8 },
+  compareColTitleCompact: { fontSize: 11, marginBottom: 4 },
+  compareDecisionCompact: { fontSize: 15, marginBottom: 2 },
+  compareMetaCompact: { fontSize: 11, marginTop: 2 },
+
+  outcomeBanner: { borderRadius: 8, padding: 10, marginTop: 10 },
+  outcomeText: { fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  reasonBox: { backgroundColor: '#FFFBEB', borderRadius: 8, padding: 10, marginTop: 10, borderWidth: 1, borderColor: '#FDE68A' },
+  reasonTitle: { fontSize: 12, fontWeight: '700', color: '#92400E', marginBottom: 4 },
+  reasonText: { fontSize: 13, color: '#78350F', lineHeight: 18 },
+  reviewBanner: { backgroundColor: '#FEF3C7', paddingVertical: 8, paddingHorizontal: 14 },
+  reviewBannerText: { fontSize: 12, color: '#92400E' },
+  miniChip: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 },
+  miniChipText: { fontSize: 10, fontWeight: '600' },
+
+    // Search
+  searchWrap: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 },
+  searchBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 10 },
+  searchIcon: { fontSize: 14, marginRight: 6 },
+  searchInput: { flex: 1, paddingVertical: 9, fontSize: 13, color: '#1E293B' },
+  searchClear: { fontSize: 14, color: '#94A3B8', paddingLeft: 8 },
 });

@@ -13,25 +13,33 @@ import {
   ActivityIndicator,
   ScrollView,
   Platform,
+  useWindowDimensions,  
 } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MemberBottomNav from '../../components/MemberBottomNav';
+import { LinearGradient } from 'expo-linear-gradient';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// Alert helper function
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+type PopupState = { title: string; message: string; onOk?: () => void } | null;
+
+function AppPopup({ popup, onClose }: { popup: PopupState; onClose: () => void }) {
+  if (!popup) return null;
+  return (
+    <View style={styles.popupOverlay}>
+      <View style={styles.popupCard}>
+        <Text style={styles.popupTitle}>{popup.title}</Text>
+        <ScrollView style={styles.popupBody}>
+          <Text style={styles.popupMessage}>{popup.message}</Text>
+        </ScrollView>
+        <TouchableOpacity style={styles.popupButton} onPress={onClose}>
+          <Text style={styles.popupButtonText}>OK</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
 
 // Helper function to parse backend validation errors
 const parseBackendError = async (response: Response): Promise<string> => {
@@ -140,7 +148,7 @@ interface LoanItem {
   interestRate: number;
   startDate: string;
   dueDate: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ACTIVE' | 'PAID' | 'OVERDUE' | 'PENDING_GUARANTOR';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ACTIVE' | 'PAID' | 'OVERDUE' | 'PENDING_GUARANTOR' | 'PENDING_ADMIN_REVIEW';
   outstandingBalance: number;
   totalPaid: number | null;
   reason: string;
@@ -243,6 +251,48 @@ interface MLDecisionResponse {
   htmlDecisionTable?: string;
 }
 
+// What the group admin decided on one of this member's loans
+interface LoanReviewInfo {
+  loanId: string;
+  decisionLogId: number | null;
+  aiRecommendation?: string;
+  humanDecision: 'APPROVE' | 'DECLINE';
+  outcome: string; // AGREED_WITH_AI | OVERRIDDEN_TO_DECLINE | OVERTURNED_TO_APPROVE | NO_AI_DECISION
+  finalStatus: string;
+  reason?: string | null;
+  reviewedAt: string | number;
+}
+
+type LoanFilter = 'All' | LoanItem['status'];
+
+const LOAN_FILTERS: Array<{ label: string; value: LoanFilter }> = [
+  { label: 'All', value: 'All' },
+  { label: 'Guarantor', value: 'PENDING_GUARANTOR' },
+  { label: 'Admin review', value: 'PENDING_ADMIN_REVIEW' },
+  { label: 'Approved', value: 'APPROVED' },
+  { label: 'Active', value: 'ACTIVE' },
+  { label: 'Paid', value: 'PAID' },
+  { label: 'Overdue', value: 'OVERDUE' },
+  { label: 'Declined', value: 'REJECTED' },
+  { label: 'Pending', value: 'PENDING' },
+];
+
+const normalizeRec = (v?: string) => (v || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+
+// Each column has a minimum width, and grows to fill extra space on desktop
+const col = (w: number) => ({ flexGrow: 1, flexShrink: 0, flexBasis: w, minWidth: w });
+const COL = {
+  date: col(105),
+  amount: col(115),
+  status: col(215),
+  paid: col(100),
+  outstanding: col(115),
+  due: col(105),
+  reason: col(200),
+  interest: col(75),
+  action: col(115),
+};
+
 // Add this after your interfaces, before the component starts
 const checkOverdueLoans = (loans: LoanItem[]): LoanItem[] => {
   const today = new Date();
@@ -275,8 +325,21 @@ const checkOverdueLoans = (loans: LoanItem[]): LoanItem[] => {
 // --- COMPONENT START ---
 
 export default function LoanScreen() {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;
+    const [popup, setPopup] = useState<PopupState>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) =>
+    setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    cb?.();
+  };
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [detailLoan, setDetailLoan] = useState<LoanItem | null>(null);
   const [loans, setLoans] = useState<LoanItem[]>([]);
-  const [filter, setFilter] = useState<'All' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'ACTIVE' | 'PAID' | 'OVERDUE' | 'PENDING_GUARANTOR'>('All');
+  const [reviewsByLoan, setReviewsByLoan] = useState<Record<string, LoanReviewInfo>>({});
+  const [filter, setFilter] = useState<LoanFilter>('All');
   const [modalVisible, setModalVisible] = useState(false);
   const [mlDecisionModalVisible, setMlDecisionModalVisible] = useState(false);
   const [detailedExplanationsModalVisible, setDetailedExplanationsModalVisible] = useState(false);
@@ -609,10 +672,9 @@ const sum = data.reduce((acc, current) => {
         setTotalContributions(sum);
       }
 
-      const loansRes = await fetch(`${BASE_URL}/loans`);
+            const loansRes = await fetch(`${BASE_URL}/loans/me`);
       if (loansRes.ok) {
-        const allLoans: LoanItem[] = await loansRes.json();
-        const userLoans = allLoans.filter((loan) => loan.member?.id === currentMemberId);
+        const userLoans: LoanItem[] = await loansRes.json();
         // ✅ Check for overdue loans (LOCAL ONLY - no API call)
   const updatedLoans = checkOverdueLoans(userLoans);
   
@@ -622,6 +684,19 @@ const sum = data.reduce((acc, current) => {
   );
   
   setLoans(sortedLoans);
+      }
+
+      // What the group admin decided on this member's loans (so a declined loan can say why)
+      try {
+        const reviewsRes = await fetch(`${BASE_URL}/loans/members/${currentMemberId}/reviews`);
+        const reviewsBody = await reviewsRes.json().catch(() => null);
+        if (reviewsRes.ok && reviewsBody?.success && Array.isArray(reviewsBody.data)) {
+          const map: Record<string, LoanReviewInfo> = {};
+          reviewsBody.data.forEach((r: LoanReviewInfo) => { map[r.loanId] = r; });
+          setReviewsByLoan(map);
+        }
+      } catch (e) {
+        console.error('Could not load admin decisions:', e);
       }
     } catch (err) {
       console.error('Network error:', err);
@@ -739,7 +814,7 @@ useEffect(() => {
     }
 
     const hasActiveOrPendingLoan = loans.some(
-      (loan) => ['PENDING', 'APPROVED', 'ACTIVE', 'OVERDUE', 'PENDING_GUARANTOR'].includes(loan.status) && loan.outstandingBalance > 0
+      (loan) => ['PENDING', 'APPROVED', 'ACTIVE', 'OVERDUE', 'PENDING_GUARANTOR', 'PENDING_ADMIN_REVIEW'].includes(loan.status) && loan.outstandingBalance > 0
     );
     if (hasActiveOrPendingLoan) {
       showAlert(
@@ -818,6 +893,7 @@ useEffect(() => {
       return;
     }
 
+    const aiRejected = normalizeRec(mlDecision.finalRecommendation) === 'REJECT';
     const repaymentTerm = mlDecision.recommendedRepaymentMonths || 12;
     
     if (repaymentTerm < 3 || repaymentTerm > 24) {
@@ -889,14 +965,15 @@ useEffect(() => {
         const createdLoan = await res.json();
         
         showAlert(
-          '🎉 Loan Application Submitted!', 
+          aiRejected ? '📨 Sent for Admin Review' : '🎉 Loan Application Submitted!', 
           `Your loan of KES ${approvedAmount.toLocaleString('en-KE')} has been submitted for guarantor approval.\n\n` +
           `Risk Level: ${mlDecision.loanRisk}\n` +
           `Interest Rate: ${mlInterestRate}%\n` +
           `Repayment Term: ${repaymentTerm} months\n` +
           `Guarantors: ${selectedGuarantors.length} selected\n` +
           `Total Guarantee: KES ${totalGuaranteeAmount.toLocaleString('en-KE')}\n\n` +
-          `⚠️ Your selected guarantors need to accept the guarantee for the loan to be approved.`,
+          `⚠️ Next steps: your guarantor must accept, then your group admin makes the final decision. Funds are only released if the admin approves.` +
+          (aiRejected ? `\n\nNote: the AI recommended rejecting this application, so your admin will look at it closely.` : ''),
           () => {
             setMlDecisionModalVisible(false);
             setGuarantorSelectionModalVisible(false);
@@ -927,10 +1004,43 @@ useEffect(() => {
     }
   };
 
+  // Tapping a loan that is not repayable yet explains where it is and why
+  const showLoanStatusInfo = (loan: LoanItem) => {
+    if (loan.status === 'PENDING_ADMIN_REVIEW') {
+      const rec = normalizeRec(loan.mlRecommendation);
+      const aiLine = rec.startsWith('APPROVE')
+        ? 'The AI recommended approving your application.'
+        : rec === 'REJECT'
+          ? 'The AI recommended rejecting your application.'
+          : 'The AI has assessed your application.';
+      showAlert(
+        '👀 Awaiting your group admin',
+        `${aiLine}\n\nYour group admin now makes the final decision. No funds are released until they approve.`
+      );
+      return;
+    }
+
+    const review = reviewsByLoan[loan.id];
+    if (loan.status === 'REJECTED') {
+      if (!review) {
+        showAlert('Loan not approved', 'This loan was not approved. For example, a guarantor may have declined it.');
+        return;
+      }
+      const aiLine = review.outcome === 'OVERRIDDEN_TO_DECLINE'
+        ? 'The AI recommended approval, but your group admin decided to decline this loan.'
+        : 'Your group admin reviewed this loan and declined it.';
+      showAlert(
+        '❌ Loan declined',
+        review.reason ? `${aiLine}\n\nReason: ${review.reason}` : aiLine
+      );
+    }
+  };
+
   const getLoanStatusStyle = (status: LoanItem['status']) => {
     switch (status) {
       case 'PENDING': return { color: '#FFA500' };
       case 'PENDING_GUARANTOR': return { color: '#FF9800' };
+      case 'PENDING_ADMIN_REVIEW': return { color: '#3B82F6' };
       case 'APPROVED': return { color: '#4CAF50' };
       case 'ACTIVE': return { color: '#2196F3' };
       case 'REJECTED': return { color: '#D32F2F' };
@@ -956,7 +1066,7 @@ useEffect(() => {
       <SafeAreaView style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#388E3C" />
         <Text style={styles.loadingText}>
-          {isGettingMlDecision ? '🤖 AI is assessing your loan...' : 
+          {isGettingMlDecision ? 'AI is assessing your loan...' : 
            isSubmittingLoan ? 'Creating your loan...' : 
            'Loading your financial data...'}
         </Text>
@@ -966,26 +1076,52 @@ useEffect(() => {
 
   const filteredLoans = loans.filter(loan => filter === 'All' || loan.status === filter);
 
+    const topModal = detailLoan ? 'loandetail'
+    : detailedExplanationsModalVisible ? 'detail'
+    : mlDecisionModalVisible ? 'ml'
+    : guarantorSelectionModalVisible ? 'guarantor'
+    : modalVisible ? 'request'
+    : 'none';
+  const popupEl = <AppPopup popup={popup} onClose={closePopup} />;
+    const dlCanRepay = !!detailLoan && ['APPROVED', 'ACTIVE', 'OVERDUE'].includes(detailLoan.status) && detailLoan.outstandingBalance > 0;
+  const dlIsStatusOnly = !!detailLoan && (detailLoan.status === 'PENDING_ADMIN_REVIEW' || detailLoan.status === 'REJECTED');
+
   const LoanTableRow = ({ item }: { item: LoanItem }) => {
     const canRepay = ['APPROVED', 'ACTIVE', 'OVERDUE'].includes(item.status) && 
                      item.outstandingBalance > 0;
     const isPendingGuarantor = item.status === 'PENDING_GUARANTOR';
+    const isAwaitingAdmin = item.status === 'PENDING_ADMIN_REVIEW';
+
+    if (!isDesktop) {
+      return (
+        <TouchableOpacity style={styles.tableRow} onPress={() => setDetailLoan(item)}>
+          <Text style={[styles.tableCell, styles.phoneColDate]}>{item.startDate}</Text>
+          <Text style={[styles.tableCell, styles.amountCell, styles.phoneColAmount]}>
+            KES {item.amount.toLocaleString('en-KE')}
+          </Text>
+          <Text style={[styles.tableCell, styles.phoneColStatus, getLoanStatusStyle(item.status), { fontWeight: 'bold' }]}>
+            {item.isMlApproved ? '🤖 ' : ''}
+            {isPendingGuarantor ? 'PENDING GUARANTOR' : isAwaitingAdmin ? '👀 AWAITING ADMIN REVIEW' : item.status}
+          </Text>
+        </TouchableOpacity>
+      );
+    }
 
     return (
-      <TouchableOpacity style={styles.tableRow} onPress={() => viewLoanSchedule(item)}>
-        <Text style={styles.tableCell}>{item.startDate}</Text>
-        <Text style={[styles.tableCell, styles.amountCell]}>KES {item.amount.toLocaleString('en-KE')}</Text>
-        <Text style={[styles.tableCell, getLoanStatusStyle(item.status), { fontWeight: 'bold' }]}>
+      <TouchableOpacity style={styles.tableRow} onPress={() => (isAwaitingAdmin || item.status === 'REJECTED' ? showLoanStatusInfo(item) : viewLoanSchedule(item))}>
+                <Text style={[styles.tableCell, COL.date]} numberOfLines={1}>{item.startDate}</Text>
+        <Text style={[styles.tableCell, styles.amountCell, COL.amount]} numberOfLines={1}>KES {item.amount.toLocaleString('en-KE')}</Text>
+        <Text style={[styles.tableCell, COL.status, getLoanStatusStyle(item.status), { fontWeight: 'bold' }]} numberOfLines={1}>
           {item.isMlApproved ? '🤖 ' : ''}
-          {isPendingGuarantor ? '⏳ PENDING GUARANTOR' : item.status}
+          {isPendingGuarantor ? 'PENDING GUARANTOR' : isAwaitingAdmin ? 'AWAITING ADMIN REVIEW' : item.status}
         </Text>
-        <Text style={styles.tableCell}>KES {(item.totalPaid ?? 0).toLocaleString('en-KE')}</Text>
-        <Text style={styles.tableCell}>KES {item.outstandingBalance.toLocaleString('en-KE')}</Text>
-        <Text style={styles.tableCell}>{item.dueDate}</Text>
-        <Text style={styles.tableCell}>{item.reason}</Text>
-        <Text style={styles.tableCell}>{item.interestRate}%</Text>
+        <Text style={[styles.tableCell, COL.paid]} numberOfLines={1}>KES {(item.totalPaid ?? 0).toLocaleString('en-KE')}</Text>
+        <Text style={[styles.tableCell, COL.outstanding]} numberOfLines={1}>KES {item.outstandingBalance.toLocaleString('en-KE')}</Text>
+        <Text style={[styles.tableCell, COL.due]} numberOfLines={1}>{item.dueDate}</Text>
+        <Text style={[styles.tableCell, COL.reason]} numberOfLines={1}>{item.reason}</Text>
+        <Text style={[styles.tableCell, COL.interest]} numberOfLines={1}>{item.interestRate}%</Text>
         
-        <View style={[styles.tableCell, { flex: 0.6 }]}>
+        <View style={[styles.tableCell, COL.action]}>
           {canRepay ? (
             <TouchableOpacity
               style={styles.payButton}
@@ -1003,12 +1139,14 @@ useEffect(() => {
                 });
               }}
             >
-              <Text style={styles.payButtonText}>💰 Pay</Text>
+              <Text style={styles.payButtonText}>Pay</Text>
             </TouchableOpacity>
           ) : isPendingGuarantor ? (
-            <Text style={styles.pendingLabel}>⏳ Awaiting</Text>
+            <Text style={styles.pendingLabel}>Awaiting</Text>
+          ) : isAwaitingAdmin ? (
+            <Text style={styles.pendingLabel}>In review</Text>
           ) : (
-            <Text style={styles.paidLabel}>{item.status === 'PAID' ? '✅' : '—'}</Text>
+            <Text style={styles.paidLabel}>{item.status === 'PAID' ? '✅' : item.status === 'REJECTED' ? 'ℹ️' : '—'}</Text>
           )}
         </View>
       </TouchableOpacity>
@@ -1029,101 +1167,109 @@ useEffect(() => {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.brandText}>
-            <Text style={styles.brandMan}>MAN</Text>
-            <Text style={styles.brandPower}>POWER</Text>
-          </Text>
+            {/* Header: phone only */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={styles.logoContainer}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.brandText}>
+              <Text style={styles.brandMan}>MAN</Text>
+              <Text style={styles.brandPower}>POWER</Text>
+            </Text>
+          </View>
+          <View style={styles.headerButtons}>
+            <TouchableOpacity style={styles.contributionsButton} onPress={() => router.replace('/(member)/mycontributions')}>
+              <Text style={styles.contributionsButtonText}>↩️ Contributions</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-        <View style={styles.headerButtons}>
-          <TouchableOpacity style={styles.contributionsButton} onPress={() => router.replace('/(member)/mycontributions')}>
-            <Text style={styles.contributionsButtonText}>↩️ Contributions</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      )}
 
       <ScrollView style={styles.scrollContainer} showsVerticalScrollIndicator={false}>
         <View style={styles.contentContainer}>
-          {/* Title Section */}
-          <View style={styles.titleSection}>
-            <View style={styles.titleRow}>
-              <View style={styles.titleTextContainer}>
-                <Text style={styles.titleText}>My Loans</Text>
-                <Text style={styles.subtitleText}>AI-Powered Loan Assessment</Text>
+          
+                              {/* Top strip */}
+          <LinearGradient
+            colors={['#DDF0DF', '#E3F2FD']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.overviewStrip}
+          >
+            <View style={styles.stripLeft}>
+              <Text style={styles.stripTitle}>My Loans</Text>
+              <Text style={styles.stripSub} numberOfLines={2}>
+                🤖 Instant AI assessment · your group admin makes the final decision
+              </Text>
+            </View>
+            {isDesktop ? (
+              <View style={styles.stripBtns}>
+                <TouchableOpacity style={styles.stripPrimaryBtn} onPress={() => setModalVisible(true)}>
+                  <Text style={styles.stripPrimaryText}>🤖 AI Loan</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.stripGhostBtn} onPress={() => router.push('/(member)/decision-logs')}>
+                  <Text style={styles.stripGhostText}>📋 AI Decisions</Text>
+                </TouchableOpacity>
               </View>
-              <TouchableOpacity style={styles.logsButton} onPress={() => router.push('/(member)/decision-logs')}>
-                <Text style={styles.logsButtonText}>📋 AI Decisions</Text>
+            ) : (
+              <TouchableOpacity style={styles.moreBtn} onPress={() => setMenuOpen(true)}>
+                <View style={styles.moreDot} />
+                <View style={styles.moreDot} />
+                <View style={styles.moreDot} />
               </TouchableOpacity>
-            </View>
-          </View>
+            )}
+          </LinearGradient>
 
-          {/* Summary Cards */}
-          <View style={styles.summaryContainer}>
-            <View style={[styles.summaryCard, styles.contributionsCard]}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardIcon}>💰</Text>
-                <Text style={styles.summaryCardLabel}>Total Contributions</Text>
-              </View>
-              <Text style={styles.summaryCardValue}>KES {totalContributions.toLocaleString('en-KE')}</Text>
-              <View style={styles.eligibilityBadge}>
-                <Text style={styles.eligibilityBadgeText}>
-                  {totalContributions >= MIN_CONTRIBUTION_FOR_LOAN ? '✅ Eligible' : '❌ Not Eligible'}
+          {/* Stats card */}
+          <View style={styles.statsCard}>
+            <View style={styles.statCol}>
+              <Text style={styles.statLabel}>Contributions</Text>
+              <Text style={styles.statValue}>KES {totalContributions.toLocaleString('en-KE')}</Text>
+            </View>
+
+            <View style={styles.statDivider} />
+
+            <View style={styles.statCol}>
+              <Text style={styles.statLabel}>Eligibility</Text>
+              <Text style={[styles.statValue, { color: totalContributions >= MIN_CONTRIBUTION_FOR_LOAN ? '#2E7D32' : '#D32F2F' }]}>
+                {totalContributions >= MIN_CONTRIBUTION_FOR_LOAN ? '✅ Eligible' : '❌ Not eligible'}
+              </Text>
+              {totalContributions < MIN_CONTRIBUTION_FOR_LOAN && (
+                <Text style={styles.statSub}>
+                  Need KES {(MIN_CONTRIBUTION_FOR_LOAN - totalContributions).toLocaleString('en-KE')} more
                 </Text>
-              </View>
+              )}
             </View>
 
-            <View style={[styles.summaryCard, styles.aiEligibilityCard]}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardIcon}>🤖</Text>
-                <Text style={styles.summaryCardLabel}>AI Assessment</Text>
-              </View>
+            <View style={styles.statDivider} />
+
+            <View style={styles.statCol}>
+              <Text style={styles.statLabel}>AI Assessment</Text>
               {mlDecision ? (
                 <>
-                  <Text style={styles.aiApprovedAmount}>
+                  <Text style={[styles.statValue, { color: '#2196F3' }]}>
                     KES {mlDecision.eligibilityAmount?.toLocaleString('en-KE')}
                   </Text>
-                  <View style={[styles.riskBadge, { backgroundColor: getRiskColor(mlDecision.loanRisk) + '20' }]}>
-                    <Text style={[styles.riskBadgeText, { color: getRiskColor(mlDecision.loanRisk) }]}>
-                      {mlDecision.loanRisk} Risk
-                    </Text>
-                  </View>
-                  <Text style={styles.confidenceText}>
-                    {(mlDecision.finalConfidence * 100).toFixed(0)}% Confidence
+                  <Text style={[styles.statSub, { color: getRiskColor(mlDecision.loanRisk) }]}>
+                    {mlDecision.loanRisk} risk · {(mlDecision.finalConfidence * 100).toFixed(0)}%
                   </Text>
                 </>
               ) : (
-                <>
-                  <Text style={styles.aiReadyText}>Ready for Assessment</Text>
-                  <View style={styles.aiFeatures}>
-                    <Text style={styles.aiFeature}>• Instant Approval</Text>
-                    <Text style={styles.aiFeature}>• Risk-Based Rates</Text>
-                    <Text style={styles.aiFeature}>• Fair Evaluation</Text>
-                  </View>
-                </>
+                <Text style={styles.statValueMuted}>Not assessed yet</Text>
               )}
             </View>
           </View>
 
-          {/* AI Info Card */}
-          <View style={styles.aiInfoCard}>
-            <Text style={styles.aiInfoTitle}>🤖 AI Loan Assessment</Text>
-            <Text style={styles.aiInfoText}>
-              Get instant loan approval using our AI system. We analyze your profile, contributions, and loan purpose for fast, fair decisions with risk-based interest rates and personalized repayment terms (3-24 months).
-            </Text>
-          </View>
+         
 
           {/* Filter Buttons */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-            {['🗂️ All', '⏳ PENDING', '✅ APPROVED', '🔄 ACTIVE', '💳 PAID', '⏰ OVERDUE', '🤝 PENDING GUARANTOR'].map((f) => (
+            {LOAN_FILTERS.map((f) => (
               <TouchableOpacity
-                key={f}
-                onPress={() => setFilter(f.replace(/[🗂️⏳✅🔄💳⏰🤝]/g, '').trim() as any)}
-                style={[styles.filterBtn, filter === f.replace(/[🗂️⏳✅🔄💳⏰🤝]/g, '').trim() && styles.activeFilter]}
+                key={f.value}
+                onPress={() => setFilter(f.value)}
+                style={[styles.filterBtn, filter === f.value && styles.activeFilter]}
               >
-                <Text style={[styles.filterText, filter === f.replace(/[🗂️⏳✅🔄💳⏰🤝]/g, '').trim() && styles.activeFilterText]}>{f}</Text>
+                <Text style={[styles.filterText, filter === f.value && styles.activeFilterText]}>{f.label}</Text>
               </TouchableOpacity>
             ))}
           </ScrollView>
@@ -1131,39 +1277,56 @@ useEffect(() => {
 
         {/* Loans Table */}
         <View style={styles.tableContainer}>
-          <View style={styles.tableHeaderRow}>
-            <Text style={styles.tableHeaderCell}>Start Date</Text>
-            <Text style={styles.tableHeaderCell}>Amount</Text>
-            <Text style={styles.tableHeaderCell}>Status</Text>
-            <Text style={styles.tableHeaderCell}>Paid</Text>
-            <Text style={styles.tableHeaderCell}>Outstanding</Text>
-            <Text style={styles.tableHeaderCell}>Due Date</Text>
-            <Text style={styles.tableHeaderCell}>Reason</Text>
-            <Text style={styles.tableHeaderCell}>Interest</Text>
-            <Text style={[styles.tableHeaderCell, { flex: 0.6 }]}>Action</Text>
-          </View>
-          <FlatList
-            data={filteredLoans}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => <LoanTableRow item={item} />}
-            scrollEnabled={false}
-            ListEmptyComponent={!loading && <Text style={styles.empty}>📊 No loans found.</Text>}
-          />
+          {!isDesktop ? (
+            <View>
+              <View style={styles.tableHeaderRow}>
+                <Text style={[styles.tableHeaderCell, styles.phoneColDate]}>Start Date</Text>
+                <Text style={[styles.tableHeaderCell, styles.phoneColAmount]}>Amount</Text>
+                <Text style={[styles.tableHeaderCell, styles.phoneColStatus]}>Status</Text>
+              </View>
+              <FlatList
+                data={filteredLoans}
+                keyExtractor={(item) => item.id}
+                renderItem={({ item }) => <LoanTableRow item={item} />}
+                scrollEnabled={false}
+                ListEmptyComponent={!loading && <Text style={styles.empty}>📊 No loans found.</Text>}
+              />
+            </View>
+          ) : (
+          <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ flexGrow: 1 }}>
+            <View style={styles.tableInner}>
+              <View style={styles.tableHeaderRow}>
+                <Text style={[styles.tableHeaderCell, COL.date]} numberOfLines={1}>Start Date</Text>
+                <Text style={[styles.tableHeaderCell, COL.amount]} numberOfLines={1}>Amount</Text>
+                <Text style={[styles.tableHeaderCell, COL.status]} numberOfLines={1}>Status</Text>
+                <Text style={[styles.tableHeaderCell, COL.paid]} numberOfLines={1}>Paid</Text>
+                <Text style={[styles.tableHeaderCell, COL.outstanding]} numberOfLines={1}>Outstanding</Text>
+                <Text style={[styles.tableHeaderCell, COL.due]} numberOfLines={1}>Due Date</Text>
+                <Text style={[styles.tableHeaderCell, COL.reason]} numberOfLines={1}>Reason</Text>
+                <Text style={[styles.tableHeaderCell, COL.interest]} numberOfLines={1}>Interest</Text>
+                <Text style={[styles.tableHeaderCell, COL.action]} numberOfLines={1}>Action</Text>
+              </View>
+              <FlatList
+                data={filteredLoans}
+                keyExtractor={(item) => item.id}
+                renderItem={({ item }) => <LoanTableRow item={item} />}
+                scrollEnabled={false}
+                ListEmptyComponent={!loading && <Text style={styles.empty}>📊 No loans found.</Text>}
+              />
+            </View>
+          </ScrollView>
+          )}
         </View>
       </ScrollView>
 
-      {/* FAB Button */}
-      <TouchableOpacity style={styles.fab} onPress={() => setModalVisible(true)}>
-        <Text style={styles.fabIcon}>🤖</Text>
-        <Text style={styles.fabText}>AI Loan</Text>
-      </TouchableOpacity>
+     
 
       {/* STAGE 1: Loan Request Modal */}
       <Modal visible={modalVisible} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>🤖 AI Loan Assessment</Text>
+              <Text style={styles.modalTitle}>AI Loan Assessment</Text>
               <TouchableOpacity onPress={() => setModalVisible(false)} style={styles.closeXButton}>
                 <Text style={styles.closeXText}>✕</Text>
               </TouchableOpacity>
@@ -1179,9 +1342,9 @@ useEffect(() => {
                 <Text style={styles.modalInfoLabel}>Minimum Required:</Text>
                 <Text style={styles.modalInfoValue}>KES {MIN_CONTRIBUTION_FOR_LOAN.toLocaleString('en-KE')}</Text>
               </View>
-              <View style={styles.modalInfoRow}>
+              <View style={styles.modalInfoRowStacked}>
                 <Text style={styles.modalInfoLabel}>AI Assessment:</Text>
-                <Text style={styles.modalInfoValue}>Real-time Approval & Term Prediction (3-24 months)</Text>
+                <Text style={styles.modalInfoValueWrap}>Real-time Approval</Text>
               </View>
             </View>
             
@@ -1202,9 +1365,10 @@ useEffect(() => {
             />
             <Text style={styles.helperText}>💡 Tip: Provide a detailed reason (at least 10 characters) for better AI assessment</Text>
             <TouchableOpacity onPress={openGuarantorSelection} style={styles.mlAssessmentBtn}>
-              <Text style={styles.mlAssessmentText}>🤖 Continue to Guarantor Selection</Text>
+              <Text style={styles.mlAssessmentText}>Continue to Guarantor Selection</Text>
             </TouchableOpacity>
           </View>
+          {topModal === 'request' && popupEl}
         </View>
       </Modal>
 
@@ -1221,7 +1385,7 @@ useEffect(() => {
             
             {/* Guarantee Requirement Card */}
             <View style={styles.guaranteeRequirementCard}>
-              <Text style={styles.guaranteeRequirementTitle}>📋 Guarantee Requirement</Text>
+              <Text style={styles.guaranteeRequirementTitle}>Guarantee Requirement</Text>
               <Text style={styles.guaranteeRequirementText}>
                 You need guarantors covering at least 50% of your loan amount
               </Text>
@@ -1362,6 +1526,7 @@ useEffect(() => {
               </Text>
             </TouchableOpacity>
           </View>
+          {topModal === 'guarantor' && popupEl}
         </View>
       </Modal>
 
@@ -1383,8 +1548,8 @@ useEffect(() => {
                     color: mlDecision.finalRecommendation === 'APPROVE' ? '#4CAF50' : 
                            mlDecision.finalRecommendation?.includes('CAUTION') ? '#FF9800' : '#F44336' 
                   }]}>
-                    {mlDecision.finalRecommendation === 'APPROVE' ? '✅ APPROVED' :
-                     mlDecision.finalRecommendation?.includes('CAUTION') ? '⚠️ APPROVE WITH MONITORING' : '❌ REJECTED'}
+                    {mlDecision.finalRecommendation === 'APPROVE' ? 'AI RECOMMENDS APPROVAL' :
+                     mlDecision.finalRecommendation?.includes('CAUTION') ? 'AI RECOMMENDS APPROVAL WITH MONITORING' : '❌ AI RECOMMENDS REJECTION'}
                   </Text>
                   
                   <Text style={styles.mlDecisionConfidence}>
@@ -1464,6 +1629,16 @@ useEffect(() => {
                     <Text style={styles.mlDecisionReasoningText}>{mlDecision.decisionReasoning}</Text>
                   </View>
 
+                  {normalizeRec(mlDecision.finalRecommendation) === 'REJECT' && (
+                    <View style={styles.aiRejectedNotice}>
+                      <Text style={styles.aiRejectedTitle}>This is a recommendation, not the final decision</Text>
+                      <Text style={styles.aiRejectedText}>
+                        You can ask your group admin to review your application. They will see the AI’s assessment and
+                        decide whether to approve or decline it. Your guarantor must still accept first.
+                      </Text>
+                    </View>
+                  )}
+
                   {/* Action Buttons Row - Side by Side */}
                   <View style={styles.actionButtonsRow}>
                     {mlDecision.detailedExplanations && (
@@ -1486,11 +1661,24 @@ useEffect(() => {
                         </Text>
                       </TouchableOpacity>
                     )}
+
+                    {normalizeRec(mlDecision.finalRecommendation) === 'REJECT' && (
+                      <TouchableOpacity
+                        onPress={createLoanFromMlDecision}
+                        style={[styles.actionButton, styles.reviewRequestButton]}
+                        disabled={isSubmittingLoan}
+                      >
+                        <Text style={styles.createLoanButtonActionText}>
+                          {isSubmittingLoan ? 'Submitting...' : '👤 Ask Admin to Review'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
               </ScrollView>
             )}
           </View>
+          {topModal === 'ml' && popupEl}
         </View>
       </Modal>
 
@@ -1633,6 +1821,132 @@ useEffect(() => {
         </View>
       </Modal>
 
+      {/* Loan details (phone) */}
+      <Modal visible={!!detailLoan} transparent animationType="slide" onRequestClose={() => setDetailLoan(null)}>
+        <View style={styles.modalOverlay}>
+          {detailLoan && (
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Loan Details</Text>
+                <TouchableOpacity onPress={() => setDetailLoan(null)} style={styles.closeXButton}>
+                  <Text style={styles.closeXText}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <View style={styles.detailBox}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Start Date</Text>
+                    <Text style={styles.detailValue}>{detailLoan.startDate}</Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Amount</Text>
+                    <Text style={styles.detailValue}>KES {detailLoan.amount.toLocaleString('en-KE')}</Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Status</Text>
+                    <Text style={[styles.detailValue, getLoanStatusStyle(detailLoan.status)]}>
+                      {detailLoan.status.replace(/_/g, ' ')}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Paid</Text>
+                    <Text style={styles.detailValue}>KES {(detailLoan.totalPaid ?? 0).toLocaleString('en-KE')}</Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Outstanding</Text>
+                    <Text style={styles.detailValue}>KES {detailLoan.outstandingBalance.toLocaleString('en-KE')}</Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Due Date</Text>
+                    <Text style={styles.detailValue}>{detailLoan.dueDate}</Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Interest</Text>
+                    <Text style={styles.detailValue}>{detailLoan.interestRate}%</Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailLabel}>Reason</Text>
+                    <Text style={styles.detailValue}>{detailLoan.reason}</Text>
+                  </View>
+                </View>
+
+                <Text style={styles.detailActionTitle}>Action</Text>
+
+                {dlCanRepay && (
+                  <TouchableOpacity
+                    style={styles.detailPayBtn}
+                    onPress={() => {
+                      const l = detailLoan;
+                      setDetailLoan(null);
+                      router.push({
+                        pathname: '/(member)/loan-repayment',
+                        params: {
+                          loanId: l.id,
+                          amount: l.amount.toString(),
+                          outstanding: l.outstandingBalance.toString(),
+                          dueDate: l.dueDate,
+                          interestRate: l.interestRate.toString(),
+                          status: l.status
+                        }
+                      });
+                    }}
+                  >
+                    <Text style={styles.detailPayText}>💰 Pay</Text>
+                  </TouchableOpacity>
+                )}
+
+                {dlIsStatusOnly ? (
+                  <TouchableOpacity style={styles.detailSecondaryBtn} onPress={() => showLoanStatusInfo(detailLoan)}>
+                    <Text style={styles.detailSecondaryText}>ℹ️ View status info</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.detailSecondaryBtn}
+                    onPress={() => {
+                      const l = detailLoan;
+                      setDetailLoan(null);
+                      setTimeout(() => viewLoanSchedule(l), 250);
+                    }}
+                  >
+                    <Text style={styles.detailSecondaryText}>📅 View Loan Schedule</Text>
+                  </TouchableOpacity>
+                )}
+              </ScrollView>
+            </View>
+          )}
+          {topModal === 'loandetail' && popupEl}
+        </View>
+      </Modal>
+
+      {/* Phone menu */}
+      <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
+        <TouchableOpacity style={styles.menuBackdrop} activeOpacity={1} onPress={() => setMenuOpen(false)}>
+          <View style={styles.menuCard}>
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => {
+                setMenuOpen(false);
+                setTimeout(() => setModalVisible(true), 250);
+              }}
+            >
+              <Text style={styles.menuItemText}>🤖 AI Loan</Text>
+            </TouchableOpacity>
+            <View style={styles.menuDivider} />
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => {
+                setMenuOpen(false);
+                router.push('/(member)/decision-logs');
+              }}
+            >
+              <Text style={styles.menuItemText}>📋 AI Decisions</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      {topModal === 'none' && popupEl}
       <MemberBottomNav current="none" />
     </SafeAreaView>
   );
@@ -1655,25 +1969,26 @@ const styles = StyleSheet.create({
   contributionsButtonText: { color: '#388E3C', fontWeight: 'bold' },
   headerButtons: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   
-  contentContainer: { paddingHorizontal: 20, paddingTop: 20 },
-  titleSection: { backgroundColor: '#C8E6C9', paddingVertical: 15, paddingHorizontal: 20, borderRadius: 8, marginBottom: 20 },
+  contentContainer: { paddingHorizontal: 20, paddingTop: 12 },
+  titleSection: { backgroundColor: '#C8E6C9', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, marginBottom: 10 },
   titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   titleTextContainer: { flex: 1 },
-  titleText: { fontSize: 22, fontWeight: 'bold', color: '#1B5E20' },
-  subtitleText: { fontSize: 14, color: '#388E3C', marginTop: 5 },
+  titleText: { fontSize: 20, fontWeight: 'bold', color: '#1B5E20' },
+  subtitleText: { fontSize: 12, color: '#388E3C', marginTop: 2 },
   logsButton: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, marginLeft: 15 },
   logsButtonText: { color: '#388E3C', fontWeight: 'bold', fontSize: 13 },
   
-  summaryContainer: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20, gap: 10 },
-  summaryCard: { flex: 1, padding: 16, borderRadius: 12, alignItems: 'center', backgroundColor: '#fff', borderWidth: 1, borderColor: '#E0E0E0', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 },
-  contributionsCard: { backgroundColor: '#FFFFFF', borderLeftWidth: 4, borderLeftColor: '#4CAF50' },
-  aiEligibilityCard: { backgroundColor: '#F8F9FF', borderLeftWidth: 4, borderLeftColor: '#2196F3' },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  cardIcon: { fontSize: 20, marginRight: 8 },
-  summaryCardLabel: { fontSize: 14, color: '#666', fontWeight: '600', textAlign: 'center' },
-  summaryCardValue: { fontSize: 20, fontWeight: 'bold', color: '#1B5E20', marginBottom: 8 },
-  aiApprovedAmount: { fontSize: 18, fontWeight: 'bold', color: '#2196F3', marginBottom: 6 },
-  aiReadyText: { fontSize: 16, fontWeight: '600', color: '#666', marginBottom: 8, textAlign: 'center' },
+    summaryContainer: { flexDirection: 'row', gap: 8, marginBottom: 8, width: '100%', alignSelf: 'stretch' },
+    summaryCard: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#fff', borderWidth: 1, borderColor: '#E0E0E0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.06, shadowRadius: 2, elevation: 1, minWidth: 0 },
+  contributionsCard: { borderLeftWidth: 3, borderLeftColor: '#4CAF50' },
+aiEligibilityCard: { backgroundColor: '#F8F9FF', borderLeftWidth: 3, borderLeftColor: '#2196F3' },
+cardIcon: { fontSize: 18, marginRight: 8 },
+cardBody: { flex: 1, minWidth: 0 },
+summaryCardLabel: { fontSize: 11, color: '#777', fontWeight: '600' },
+summaryCardValue: { fontSize: 15, fontWeight: 'bold', color: '#1B5E20', marginTop: 1 },
+aiApprovedAmount: { fontSize: 15, fontWeight: 'bold', color: '#2196F3', marginTop: 1 },
+aiReadyText: { fontSize: 12, fontWeight: '600', color: '#666', marginTop: 2 },
+eligibilityText: { fontSize: 11, fontWeight: '600', marginTop: 1 },
   eligibilityBadge: { backgroundColor: '#E8F5E8', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, marginTop: 4 },
   eligibilityBadgeText: { fontSize: 12, fontWeight: '600', color: '#2E7D32' },
   riskBadge: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, marginBottom: 6 },
@@ -1682,21 +1997,59 @@ const styles = StyleSheet.create({
   aiFeatures: { alignSelf: 'stretch', marginTop: 4 },
   aiFeature: { fontSize: 11, color: '#666', marginBottom: 2 },
   
-  aiInfoCard: { backgroundColor: '#E3F2FD', padding: 15, borderRadius: 8, marginBottom: 15, borderLeftWidth: 4, borderLeftColor: '#2196F3' },
-  aiInfoTitle: { fontSize: 16, fontWeight: 'bold', color: '#1976D2', marginBottom: 5 },
-  aiInfoText: { fontSize: 14, color: '#424242', lineHeight: 18 },
+  aiInfoCard: { backgroundColor: '#E3F2FD', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, marginBottom: 10, borderLeftWidth: 3, borderLeftColor: '#2196F3' },
+aiInfoTitle: { fontSize: 13, fontWeight: 'bold', color: '#1976D2', marginBottom: 2 },
+aiInfoText: { fontSize: 12, color: '#424242', lineHeight: 16 },
   
-  filterRow: { flexGrow: 0, marginBottom: 10, paddingVertical: 5 },
-  filterBtn: { paddingHorizontal: 15, paddingVertical: 8, borderRadius: 20, backgroundColor: '#E0E0E0', marginHorizontal: 5 },
+  overviewStrip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 14, marginBottom: 8 },
+  stripLeft: { flex: 1, minWidth: 0 },
+  stripTitle: { fontSize: 20, fontWeight: 'bold', color: '#1B3A2A' },
+  stripSub: { fontSize: 12, color: '#5A6B63', marginTop: 2 },
+  stripBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  moreBtn: { backgroundColor: '#F0F1F3', width: 46, height: 40, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
+  moreDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#4B5563' },
+  menuBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', alignItems: 'flex-end', paddingTop: 130, paddingRight: 24 },
+  menuCard: { backgroundColor: '#FFFFFF', borderRadius: 12, minWidth: 190, paddingVertical: 4, elevation: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.2, shadowRadius: 8 },
+  menuItem: { paddingVertical: 14, paddingHorizontal: 18 },
+  menuItemText: { fontSize: 15, fontWeight: '600', color: '#2E4D9B' },
+  menuDivider: { height: 1, backgroundColor: '#ECEFF1' },
+  stripPrimaryBtn: { backgroundColor: '#C9D8F3', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10 },
+  stripPrimaryText: { color: '#24407F', fontWeight: 'bold', fontSize: 13 },
+  stripGhostBtn: { backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10 },
+  stripGhostText: { color: '#2E4D9B', fontWeight: 'bold', fontSize: 13 },
+
+  statsCard: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: '#FFFFFF', borderRadius: 14, paddingVertical: 12, paddingHorizontal: 8, marginBottom: 8 },
+  statCol: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
+  statDivider: { width: 1, alignSelf: 'stretch', backgroundColor: '#ECEFF1' },
+  statLabel: { fontSize: 12, color: '#6B7280', marginBottom: 2 },
+  statValue: { fontSize: 15, fontWeight: 'bold', color: '#1F2937', textAlign: 'center' },
+  statValueMuted: { fontSize: 13, fontWeight: '600', color: '#9CA3AF', textAlign: 'center' },
+  statSub: { fontSize: 11, color: '#6B7280', marginTop: 2, textAlign: 'center' },
+
+  filterRow: { flexGrow: 0, marginBottom: 4, paddingVertical: 2 },
+  filterBtn: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, backgroundColor: '#E0E0E0', marginHorizontal: 4 },
   filterText: { color: '#555', fontWeight: 'bold', fontSize: 12 },
   activeFilter: { backgroundColor: '#388E3C' },
   activeFilterText: { color: '#FFFFFF' },
   
   tableContainer: { paddingHorizontal: 0, backgroundColor: '#E8F5E9', marginHorizontal: 10, marginBottom: 20 },
+  tableInner: { flexGrow: 1, minWidth: 1000 },
+  phoneColDate: { flex: 1.1 },
+  phoneColAmount: { flex: 1.1 },
+  phoneColStatus: { flex: 1.5 },
+  detailBox: { backgroundColor: '#F6FAF6', borderRadius: 10, paddingHorizontal: 12, marginBottom: 14 },
+  detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#E3EBE3' },
+  detailLabel: { fontSize: 13, color: '#6B7280' },
+  detailValue: { flex: 1, fontSize: 13, fontWeight: 'bold', color: '#1F2937', textAlign: 'right' },
+  detailActionTitle: { fontSize: 13, fontWeight: 'bold', color: '#374151', marginBottom: 8 },
+  detailPayBtn: { backgroundColor: '#4CAF50', paddingVertical: 12, borderRadius: 10, alignItems: 'center', marginBottom: 8 },
+  detailPayText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 14 },
+  detailSecondaryBtn: { backgroundColor: '#E3F2FD', paddingVertical: 12, borderRadius: 10, alignItems: 'center', borderWidth: 1, borderColor: '#BBDEFB' },
+  detailSecondaryText: { color: '#1976D2', fontWeight: 'bold', fontSize: 14 },
   tableHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#388E3C', paddingVertical: 12, paddingHorizontal: 5, borderTopLeftRadius: 8, borderTopRightRadius: 8 },
-  tableHeaderCell: { flex: 1, color: '#FFFFFF', fontWeight: 'bold', fontSize: 11, textAlign: 'center' },
-  tableRow: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#FFFFFF', paddingVertical: 12, paddingHorizontal: 5, borderBottomWidth: 1, borderBottomColor: '#E0E0E0' },
-  tableCell: { flex: 1, fontSize: 11, color: '#333', textAlign: 'center' },
+  tableHeaderCell: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 11, textAlign: 'center', paddingHorizontal: 4 },
+  tableRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', paddingVertical: 12, paddingHorizontal: 5, borderBottomWidth: 1, borderBottomColor: '#E0E0E0' },
+  tableCell: { fontSize: 11, color: '#333', textAlign: 'center', paddingHorizontal: 4 },
   amountCell: { fontWeight: 'bold', color: '#1B5E20' },
   empty: { textAlign: 'center', marginTop: 50, fontSize: 16, color: '#777' },
   
@@ -1712,9 +2065,11 @@ const styles = StyleSheet.create({
   closeXButton: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#f0f0f0', justifyContent: 'center', alignItems: 'center' },
   closeXText: { fontSize: 18, fontWeight: 'bold', color: '#666' },
   modalInfoCard: { backgroundColor: '#f0f9f3', padding: 15, borderRadius: 8, marginBottom: 15 },
-  modalInfoRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 },
+  modalInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 5 },
+  modalInfoRowStacked: { marginTop: 4 },
   modalInfoLabel: { fontSize: 14, color: '#666' },
-  modalInfoValue: { fontSize: 14, fontWeight: 'bold', color: '#388E3C' },
+  modalInfoValue: { fontSize: 14, fontWeight: 'bold', color: '#388E3C', flexShrink: 1, textAlign: 'right' },
+  modalInfoValueWrap: { fontSize: 13, fontWeight: 'bold', color: '#388E3C', marginTop: 2, lineHeight: 18 },
   input: { borderWidth: 1, borderColor: '#ccc', padding: 10, borderRadius: 5, marginBottom: 10 },
   helperText: { fontSize: 11, color: '#666', marginBottom: 8, textAlign: 'center' },
   mlAssessmentBtn: { backgroundColor: '#2196F3', padding: 12, borderRadius: 5, alignItems: 'center', marginTop: 10 },
@@ -1871,4 +2226,16 @@ const styles = StyleSheet.create({
   payButtonText: { color: '#FFFFFF', fontSize: 11, fontWeight: 'bold' },
   paidLabel: { fontSize: 11, color: '#1B5E20', fontWeight: '600', textAlign: 'center' },
   pendingLabel: { fontSize: 11, color: '#FF9800', fontWeight: '600', textAlign: 'center' },
+  reviewRequestButton: { backgroundColor: '#3B82F6' },
+  aiRejectedNotice: { backgroundColor: '#EFF6FF', borderLeftWidth: 4, borderLeftColor: '#3B82F6', padding: 12, borderRadius: 8, marginBottom: 12 },
+  aiRejectedTitle: { fontSize: 14, fontWeight: 'bold', color: '#1D4ED8', marginBottom: 4 },
+  aiRejectedText: { fontSize: 13, color: '#1E3A8A', lineHeight: 18 },
+    popupOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 24, zIndex: 2000 },
+  popupCard: { backgroundColor: '#fff', borderRadius: 12, padding: 18, width: '100%', maxWidth: 420 },
+  popupTitle: { fontSize: 17, fontWeight: 'bold', color: '#1B5E20', marginBottom: 8 },
+  popupBody: { maxHeight: 260, marginBottom: 14 },
+  popupMessage: { fontSize: 14, color: '#444', lineHeight: 20 },
+  popupButton: { backgroundColor: '#388E3C', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  valueRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8 },
 });

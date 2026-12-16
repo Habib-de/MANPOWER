@@ -183,7 +183,7 @@ export function SuperAdminDesktopNav({ current, isDarkMode = false }: Props) {
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <Ionicons
                     name={section.icon as any}
-                    size={18}
+                    size={16}
                     color={isDarkMode ? '#B0B0B0' : '#666'}
                   />
                   <Text
@@ -197,7 +197,7 @@ export function SuperAdminDesktopNav({ current, isDarkMode = false }: Props) {
                 </View>
                 <Ionicons
                   name={isOpen ? 'chevron-up' : 'chevron-down'}
-                  size={16}
+                  size={14}
                   color={isDarkMode ? '#B0B0B0' : '#888'}
                 />
               </TouchableOpacity>
@@ -219,7 +219,7 @@ export function SuperAdminDesktopNav({ current, isDarkMode = false }: Props) {
                       >
                         <Ionicons
                           name={item.icon as any}
-                          size={20}
+                          size={18}
                           color={
                             isActive
                               ? '#E65100'
@@ -301,34 +301,34 @@ const styles = StyleSheet.create({
 
   // --- DESKTOP SIDEBAR ---
   sidebarContainer: {
-    width: 260,
+    width: 240,
     backgroundColor: '#FFFFFF',
     borderRightWidth: 1,
     borderRightColor: '#E0E0E0',
-    paddingVertical: 16,
-    paddingHorizontal: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
     height: '100%',
   },
   sidebarDark: {
     backgroundColor: '#1E1E1E',
     borderRightColor: '#333',
   },
-  sidebarSection: { marginBottom: 12 },
+  sidebarSection: { marginBottom: 8 },
   sidebarSectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 7,
     paddingHorizontal: 8,
   },
   sidebarSectionTitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: '#444',
     marginLeft: 8,
   },
   sidebarItemsContainer: {
-    marginTop: 4,
+    marginTop: 3,
     marginLeft: 8,
     borderLeftWidth: 2,
     borderLeftColor: '#F0F0F0',
@@ -336,7 +336,7 @@ const styles = StyleSheet.create({
   sidebarItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
     marginBottom: 2,
@@ -346,7 +346,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 183, 77, 0.1)',
   },
   sidebarItemText: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: '#555',
     marginLeft: 12,
     fontWeight: '500',

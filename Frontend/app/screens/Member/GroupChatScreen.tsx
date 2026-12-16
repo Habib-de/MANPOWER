@@ -1,25 +1,25 @@
-// GroupChatScreen.tsx - WITH START DISCUSSION BUTTON & UNREAD COUNT
-import React, { useState, useEffect, useRef } from 'react';
+// GroupChatScreen.tsx - compact cards, comments in a popup
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   SafeAreaView,
-  FlatList,
+  ScrollView,
   TextInput,
   TouchableOpacity,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
   Modal,
+  useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MemberBottomNav from '../../components/MemberBottomNav';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 interface Notification {
   id: string;
@@ -40,13 +40,19 @@ interface Notification {
   channel: string;
 }
 
+type Post = Notification & { comments?: Notification[] };
+
 function GroupChatScreen() {
   const router = useRouter();
-  const [discussions, setDiscussions] = useState<(Notification & { comments?: Notification[] })[]>([]);
-  const [adminNotifications, setAdminNotifications] = useState<(Notification & { comments?: Notification[] })[]>([]);
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 768;
+  const cardWidth: any = isDesktop ? '49.3%' : '100%';
+
+  const [discussions, setDiscussions] = useState<Post[]>([]);
+  const [adminNotifications, setAdminNotifications] = useState<Post[]>([]);
   const [newPost, setNewPost] = useState('');
-  const [newDiscussionComment, setNewDiscussionComment] = useState<{[key: string]: string}>({});
-  const [newNotificationComment, setNewNotificationComment] = useState<{[key: string]: string}>({});
+  const [newDiscussionComment, setNewDiscussionComment] = useState<{ [key: string]: string }>({});
+  const [newNotificationComment, setNewNotificationComment] = useState<{ [key: string]: string }>({});
   const [groupId, setGroupId] = useState<string | null>(null);
   const [userId, setUserId] = useState('');
   const [userName, setUserName] = useState('');
@@ -54,20 +60,27 @@ function GroupChatScreen() {
   const [posting, setPosting] = useState(false);
   const [activeTab, setActiveTab] = useState<'discussions' | 'announcements'>('discussions');
   const [showCreatePostModal, setShowCreatePostModal] = useState(false);
-  
-  // ✅ NEW: Unread private messages count
+const [showMenu, setShowMenu] = useState(false);
+  const [popup, setPopup] = useState<{ title: string; message: string } | null>(null);
+
+  // Which card's popup is open (comments + reply box live in there)
+  const [openPost, setOpenPost] = useState<{ id: string; announcement: boolean } | null>(null);
+
+  // Unread private messages count
   const [unreadPrivateMessages, setUnreadPrivateMessages] = useState(0);
+
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
 
   useEffect(() => {
     initializeChat();
-    
-    // ✅ Poll for unread private messages every 10 seconds
+
+    // Poll for unread private messages every 10 seconds
     const interval = setInterval(() => {
       if (userId) {
         fetchUnreadPrivateMessages(userId);
       }
     }, 10000);
-    
+
     return () => clearInterval(interval);
   }, [userId]);
 
@@ -77,12 +90,6 @@ function GroupChatScreen() {
       const storedUserName = await AsyncStorage.getItem('userFirstName');
       const storedUserLastName = await AsyncStorage.getItem('userLastName');
       const storedGroupId = await AsyncStorage.getItem('userGroupId');
-      
-      console.log('Stored user data:', {
-        userId: storedUserId,
-        userName: storedUserName,
-        groupId: storedGroupId,
-      });
 
       if (storedUserId) {
         setUserId(storedUserId);
@@ -93,30 +100,29 @@ function GroupChatScreen() {
         setGroupId(storedGroupId);
         await fetchAllData(storedGroupId, storedUserId);
       } else {
-        Alert.alert('No Group', 'You are not assigned to any group. Please contact your administrator.');
+        showAlert('No Group', 'You are not assigned to any group. Please contact your administrator.');
         setLoading(false);
       }
     } catch (error) {
       console.error('Failed to initialize chat:', error);
-      Alert.alert('Error', 'Failed to initialize chat');
+      showAlert('Error', 'Failed to initialize chat');
       setLoading(false);
     }
   };
 
-  // ✅ NEW: Fetch unread private message count
   const fetchUnreadPrivateMessages = async (currentUserId: string) => {
     try {
       const response = await fetch(`${API_BASE_URL}/notifications`);
       if (response.ok) {
         const allNotifications = await response.json();
-        
+
         const unreadCount = allNotifications.filter(
-          (notif: any) => 
+          (notif: any) =>
             notif.type === 'PRIVATE_MESSAGE' &&
             notif.member?.id === currentUserId &&
             !notif.isRead
         ).length;
-        
+
         setUnreadPrivateMessages(unreadCount);
       }
     } catch (error) {
@@ -129,60 +135,39 @@ function GroupChatScreen() {
       const response = await fetch(`${API_BASE_URL}/notifications`);
       if (response.ok) {
         const allNotifications: Notification[] = await response.json();
-        
-        console.log('All notifications fetched:', allNotifications.length);
-        console.log('Current user ID:', currentUserId);
 
-        const groupDiscussions = allNotifications.filter((notif: Notification) => 
-          notif.groupId === targetGroupId && 
-          !notif.parentId && 
+        const groupDiscussions = allNotifications.filter((notif: Notification) =>
+          notif.groupId === targetGroupId &&
+          !notif.parentId &&
           !isAdminNotificationType(notif.type) &&
           notif.type !== 'COMMENT' &&
           notif.type !== 'PRIVATE_MESSAGE'
         );
 
-        const userAnnouncements = allNotifications.filter((notif: Notification) => 
+        const userAnnouncements = allNotifications.filter((notif: Notification) =>
           notif.member?.id === currentUserId &&
-          !notif.parentId && 
+          !notif.parentId &&
           isAdminNotificationType(notif.type)
         );
 
-        console.log('Group discussions:', groupDiscussions.length);
-        console.log('User announcements:', userAnnouncements.length);
-
-        const discussionsWithComments = groupDiscussions.map((post: Notification) => {
-          const comments = allNotifications.filter((notif: Notification) => 
+        const withComments = (post: Notification): Post => {
+          const comments = allNotifications.filter((notif: Notification) =>
             notif.parentId === post.id && notif.type === 'COMMENT'
           );
           return {
             ...post,
-            comments: comments.sort((a: Notification, b: Notification) => 
+            comments: comments.sort((a: Notification, b: Notification) =>
               new Date(a.createdOn).getTime() - new Date(b.createdOn).getTime()
-            )
+            ),
           };
-        });
+        };
 
-        const announcementsWithComments = userAnnouncements.map((announcement: Notification) => {
-          const comments = allNotifications.filter((notif: Notification) => 
-            notif.parentId === announcement.id && notif.type === 'COMMENT'
-          );
-          return {
-            ...announcement,
-            comments: comments.sort((a: Notification, b: Notification) => 
-              new Date(a.createdOn).getTime() - new Date(b.createdOn).getTime()
-            )
-          };
-        });
+        const newestFirst = (a: Notification, b: Notification) =>
+          new Date(b.createdOn).getTime() - new Date(a.createdOn).getTime();
 
-        setDiscussions(discussionsWithComments.sort((a: Notification, b: Notification) => 
-          new Date(b.createdOn).getTime() - new Date(a.createdOn).getTime()
-        ));
-        
-        setAdminNotifications(announcementsWithComments.sort((a: Notification, b: Notification) => 
-          new Date(b.createdOn).getTime() - new Date(a.createdOn).getTime()
-        ));
+        setDiscussions(groupDiscussions.map(withComments).sort(newestFirst));
+        setAdminNotifications(userAnnouncements.map(withComments).sort(newestFirst));
 
-        // ✅ Fetch unread private messages
         if (currentUserId) {
           await fetchUnreadPrivateMessages(currentUserId);
         }
@@ -191,44 +176,42 @@ function GroupChatScreen() {
       }
     } catch (error) {
       console.error('Failed to fetch data:', error);
-      Alert.alert('Error', 'Failed to load discussions and announcements');
+      showAlert('Error', 'Failed to load discussions and announcements');
     } finally {
       setLoading(false);
     }
   };
 
-  // Helper function to identify admin notification types
   const isAdminNotificationType = (type: string): boolean => {
     const adminTypes = ['Alert', 'Information', 'Reminder', 'Urgent', 'ANNOUNCEMENT', 'ADMIN_NOTIFICATION'];
     return adminTypes.includes(type);
   };
 
-  // Helper function to get display title for admin notifications
   const getAdminNotificationTitle = (notification: Notification): string => {
     if (notification.title && notification.title !== 'undefined') {
       return notification.title;
     }
-    
-    const typeTitles: {[key: string]: string} = {
-      'Alert': '🚨 Important Alert',
-      'Information': 'ℹ️ Group Information',
-      'Reminder': '⏰ Reminder',
-      'Urgent': '🚨 Urgent Notice',
-      'ANNOUNCEMENT': '📢 Announcement',
-      'ADMIN_NOTIFICATION': '📢 Admin Notification'
+
+    const typeTitles: { [key: string]: string } = {
+      Alert: '🚨 Important Alert',
+      Information: 'ℹ️ Group Information',
+      Reminder: '⏰ Reminder',
+      Urgent: '🚨 Urgent Notice',
+      ANNOUNCEMENT: '📢 Announcement',
+      ADMIN_NOTIFICATION: '📢 Admin Notification',
     };
-    
+
     return typeTitles[notification.type] || `📢 ${notification.type}`;
   };
 
   const createPost = async () => {
     if (!newPost.trim() || !groupId || !userId) {
-      Alert.alert('Error', 'Please enter a message');
+      showAlert('Error', 'Please enter a message');
       return;
     }
 
     setPosting(true);
-    
+
     let memberId = userId;
     try {
       const memberResponse = await fetch(`${API_BASE_URL}/members/${userId}`);
@@ -252,7 +235,7 @@ function GroupChatScreen() {
       sendDate: new Date().toISOString(),
       channel: 'APP',
       isRead: false,
-      mansoftTenantId: 'tenant-001'
+      mansoftTenantId: 'tenant-001',
     };
 
     try {
@@ -267,14 +250,14 @@ function GroupChatScreen() {
         setShowCreatePostModal(false);
         const storedUserId = await AsyncStorage.getItem('userId');
         fetchAllData(groupId!, storedUserId);
-        Alert.alert('Success', 'Discussion started successfully!');
+        showAlert('Success', 'Discussion started successfully!');
       } else {
         const errorText = await response.text();
         throw new Error(`Failed to create post: ${errorText}`);
       }
     } catch (error) {
       console.error('Error creating post:', error);
-      Alert.alert('Error', 'Failed to create discussion. Please try again.');
+      showAlert('Error', 'Failed to create discussion. Please try again.');
     } finally {
       setPosting(false);
     }
@@ -308,7 +291,7 @@ function GroupChatScreen() {
       sendDate: new Date().toISOString(),
       channel: 'APP',
       isRead: false,
-      mansoftTenantId: 'tenant-001'
+      mansoftTenantId: 'tenant-001',
     };
 
     try {
@@ -320,9 +303,9 @@ function GroupChatScreen() {
 
       if (response.ok) {
         if (isAnnouncement) {
-          setNewNotificationComment(prev => ({...prev, [parentId]: ''}));
+          setNewNotificationComment((prev) => ({ ...prev, [parentId]: '' }));
         } else {
-          setNewDiscussionComment(prev => ({...prev, [parentId]: ''}));
+          setNewDiscussionComment((prev) => ({ ...prev, [parentId]: '' }));
         }
         const storedUserId = await AsyncStorage.getItem('userId');
         fetchAllData(groupId!, storedUserId);
@@ -330,7 +313,7 @@ function GroupChatScreen() {
         throw new Error('Failed to create comment');
       }
     } catch (error) {
-      Alert.alert('Error', 'Failed to post comment. Please try again.');
+      showAlert('Error', 'Failed to post comment. Please try again.');
     }
   };
 
@@ -338,321 +321,335 @@ function GroupChatScreen() {
     if (isAdminNotificationType(notification.type)) {
       return 'Group Admin';
     }
-    
-    return notification.senderName || 
-           (notification.member ? `${notification.member.firstName} ${notification.member.lastName}` : 'Member');
+
+    return (
+      notification.senderName ||
+      (notification.member ? `${notification.member.firstName} ${notification.member.lastName}` : 'Member')
+    );
   };
 
   const getNotificationBadge = (type: string): string => {
-    const badgeMap: {[key: string]: string} = {
-      'Alert': '🚨 ALERT',
-      'Information': 'ℹ️ INFORMATION',
-      'Reminder': '⏰ REMINDER',
-      'Urgent': '🚨 URGENT',
-      'ANNOUNCEMENT': '📢 ANNOUNCEMENT',
-      'ADMIN_NOTIFICATION': '📢 ADMIN'
+    const badgeMap: { [key: string]: string } = {
+      Alert: '🚨 ALERT',
+      Information: 'ℹ️ INFORMATION',
+      Reminder: '⏰ REMINDER',
+      Urgent: '🚨 URGENT',
+      ANNOUNCEMENT: '📢 ANNOUNCEMENT',
+      ADMIN_NOTIFICATION: '📢 ADMIN',
     };
-    
+
     return badgeMap[type] || '📢 NOTIFICATION';
   };
 
-  const renderDiscussion = ({ item }: { item: Notification & { comments?: Notification[] } }) => (
-    <View style={styles.postCard}>
-      <View style={styles.postHeader}>
-        <Text style={styles.postAuthor}>
-          {getDisplayName(item)}
-        </Text>
-        <Text style={styles.postDate}>
-          {new Date(item.createdOn).toLocaleDateString()} at{' '}
-          {new Date(item.createdOn).toLocaleTimeString([], { 
-            hour: '2-digit', minute: '2-digit' 
-          })}
-        </Text>
-      </View>
-      
-      <Text style={styles.postTitle}>{item.title || 'Discussion'}</Text>
-      <Text style={styles.postMessage}>{item.messageContent}</Text>
-      
-      <View style={styles.commentsSection}>
-        <Text style={styles.commentsTitle}>
-          Comments ({item.comments?.length || 0})
-        </Text>
-        
-        {item.comments?.map((comment) => (
-          <View key={comment.id} style={styles.commentCard}>
-            <View style={styles.commentHeader}>
-              <Text style={styles.commentAuthor}>
-                {getDisplayName(comment)}
-              </Text>
-              <Text style={styles.commentDate}>
-                {new Date(comment.createdOn).toLocaleTimeString([], { 
-                  hour: '2-digit', minute: '2-digit' 
-                })}
-              </Text>
-            </View>
-            <Text style={styles.commentText}>{comment.messageContent}</Text>
+  const formatWhen = (dateString: string) => {
+    const d = new Date(dateString);
+    return `${d.toLocaleDateString()} · ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  };
+
+  // ---------- Compact cards ----------
+  const renderDiscussionCard = (item: Post) => {
+    const name = getDisplayName(item);
+    return (
+      <TouchableOpacity
+        key={item.id}
+        style={[styles.card, { width: cardWidth }]}
+        onPress={() => setOpenPost({ id: item.id, announcement: false })}
+        activeOpacity={0.7}
+      >
+        <View style={styles.cardTopRow}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{(name || 'M').charAt(0).toUpperCase()}</Text>
           </View>
-        ))}
-        
-        <View style={styles.commentInputContainer}>
-          <TextInput
-            style={styles.commentInput}
-            value={newDiscussionComment[item.id] || ''}
-            onChangeText={(text) => setNewDiscussionComment(prev => ({...prev, [item.id]: text}))}
-            placeholder="Write a comment..."
-            placeholderTextColor="#999"
-            multiline
-          />
-          <TouchableOpacity 
-            style={[
-              styles.commentButton,
-              (!newDiscussionComment[item.id]?.trim()) && styles.commentButtonDisabled
-            ]}
-            onPress={() => createComment(item.id, newDiscussionComment[item.id] || '')}
-            disabled={!newDiscussionComment[item.id]?.trim()}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardAuthor} numberOfLines={1}>{name}</Text>
+            <Text style={styles.cardDate}>{formatWhen(item.createdOn)}</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.moreBtn}
+            onPress={() => setOpenPost({ id: item.id, announcement: false })}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Text style={styles.commentButtonText}>Post</Text>
+            <Text style={styles.moreBtnText}>⋯</Text>
           </TouchableOpacity>
         </View>
+
+        <Text style={styles.cardMessage} numberOfLines={3}>{item.messageContent}</Text>
+
+        <Text style={styles.cardFooter}>💬 {item.comments?.length || 0} comment{(item.comments?.length || 0) !== 1 ? 's' : ''}</Text>
+      </TouchableOpacity>
+    );
+  };
+
+  const renderAnnouncementCard = (item: Post) => (
+    <TouchableOpacity
+      key={item.id}
+      style={[styles.card, styles.announcementCard, { width: cardWidth }]}
+      onPress={() => setOpenPost({ id: item.id, announcement: true })}
+      activeOpacity={0.7}
+    >
+      <View style={styles.cardTopRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.announcementBadge}>{getNotificationBadge(item.type)}</Text>
+          <Text style={styles.cardDate}>{formatWhen(item.createdOn)}</Text>
+        </View>
+        <TouchableOpacity
+          style={styles.moreBtn}
+          onPress={() => setOpenPost({ id: item.id, announcement: true })}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          <Text style={styles.moreBtnText}>⋯</Text>
+        </TouchableOpacity>
       </View>
-    </View>
+
+      <Text style={styles.announcementTitle} numberOfLines={1}>{getAdminNotificationTitle(item)}</Text>
+      <Text style={styles.cardMessage} numberOfLines={2}>{item.messageContent}</Text>
+
+      <Text style={styles.cardFooter}>💬 {item.comments?.length || 0} feedback</Text>
+    </TouchableOpacity>
   );
 
-  const renderAnnouncement = ({ item }: { item: Notification & { comments?: Notification[] } }) => (
-    <View style={[styles.postCard, styles.announcementCard]}>
-      <View style={styles.announcementHeader}>
-        <Text style={styles.announcementBadge}>
-          {getNotificationBadge(item.type)}
-        </Text>
-        <Text style={styles.postDate}>
-          {new Date(item.createdOn).toLocaleDateString()} at{' '}
-          {new Date(item.createdOn).toLocaleTimeString([], { 
-            hour: '2-digit', minute: '2-digit' 
-          })}
-        </Text>
-      </View>
-      
-      <Text style={styles.announcementTitle}>{getAdminNotificationTitle(item)}</Text>
-      <Text style={styles.announcementMessage}>{item.messageContent}</Text>
-      
-      <View style={styles.commentsSection}>
-        <Text style={styles.commentsTitle}>
-          Member Feedback ({item.comments?.length || 0})
-        </Text>
-        
-        {item.comments?.map((comment) => (
-          <View key={comment.id} style={styles.commentCard}>
-            <View style={styles.commentHeader}>
-              <Text style={styles.commentAuthor}>
-                {getDisplayName(comment)}
-              </Text>
-              <Text style={styles.commentDate}>
-                {new Date(comment.createdOn).toLocaleTimeString([], { 
-                  hour: '2-digit', minute: '2-digit' 
-                })}
-              </Text>
-            </View>
-            <Text style={styles.commentText}>{comment.messageContent}</Text>
-          </View>
-        ))}
-        
-        <View style={styles.commentInputContainer}>
-          <TextInput
-            style={styles.commentInput}
-            value={newNotificationComment[item.id] || ''}
-            onChangeText={(text) => setNewNotificationComment(prev => ({...prev, [item.id]: text}))}
-            placeholder="Share your thoughts about this announcement..."
-            placeholderTextColor="#999"
-            multiline
-          />
-          <TouchableOpacity 
-            style={[
-              styles.commentButton,
-              (!newNotificationComment[item.id]?.trim()) && styles.commentButtonDisabled
-            ]}
-            onPress={() => createComment(item.id, newNotificationComment[item.id] || '', true)}
-            disabled={!newNotificationComment[item.id]?.trim()}
-          >
-            <Text style={styles.commentButtonText}>Comment</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </View>
-  );
+  // The post whose popup is open (looked up fresh so new comments show up)
+  const activePost: Post | null = openPost
+    ? (openPost.announcement ? adminNotifications : discussions).find((p) => p.id === openPost.id) || null
+    : null;
+
+  const commentValue = activePost
+    ? (openPost!.announcement ? newNotificationComment[activePost.id] : newDiscussionComment[activePost.id]) || ''
+    : '';
+
+  const setCommentValue = (text: string) => {
+    if (!activePost || !openPost) return;
+    if (openPost.announcement) {
+      setNewNotificationComment((prev) => ({ ...prev, [activePost.id]: text }));
+    } else {
+      setNewDiscussionComment((prev) => ({ ...prev, [activePost.id]: text }));
+    }
+  };
 
   if (loading) {
     return (
       <SafeAreaView style={styles.safeArea}>
-        <View style={styles.header}>
-          <Text style={styles.chatTitle}>Group Communications</Text>
-        </View>
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#1976D2" />
+          <ActivityIndicator size="large" color="#4CAF50" />
           <Text style={styles.loadingText}>Loading communications...</Text>
         </View>
       </SafeAreaView>
     );
   }
 
+  const list = activeTab === 'discussions' ? discussions : adminNotifications;
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
-        </View>
-        <TouchableOpacity onPress={() => router.replace('/(member)/dashboard')}>
-          <Text style={styles.returnButton}>🏠 Dashboard</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.tabContainer}>
-        <TouchableOpacity 
-          style={[styles.tab, activeTab === 'discussions' && styles.activeTab]}
-          onPress={() => setActiveTab('discussions')}
-        >
-          <Text style={[styles.tabText, activeTab === 'discussions' && styles.activeTabText]}>
-            💬 Discussions ({discussions.length})
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={[styles.tab, activeTab === 'announcements' && styles.activeTab]}
-          onPress={() => setActiveTab('announcements')}
-        >
-          <Text style={[styles.tabText, activeTab === 'announcements' && styles.activeTabText]}>
-            📢 My Announcements ({adminNotifications.length})
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      <KeyboardAvoidingView 
-        style={styles.container}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={90}
-      >
-        {!groupId ? (
-          <View style={styles.noGroupContainer}>
-            <Text style={styles.noGroupText}>No group available</Text>
-            <Text style={styles.noGroupSubtext}>
-              You need to be part of a group to participate in communications.
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
             </Text>
-            <TouchableOpacity 
-              style={styles.refreshButton}
-              onPress={initializeChat}
-            >
-              <Text style={styles.refreshButtonText}>Refresh</Text>
-            </TouchableOpacity>
           </View>
-        ) : (
-          <>
-            {activeTab === 'discussions' ? (
-              <>
-                <TouchableOpacity 
-                  style={styles.startDiscussionButton}
-                  onPress={() => setShowCreatePostModal(true)}
-                >
-                  <Text style={styles.startDiscussionIcon}>💬</Text>
-                  <View style={styles.startDiscussionTextContainer}>
-                    <Text style={styles.startDiscussionTitle}>Start a Discussion</Text>
-                    <Text style={styles.startDiscussionSubtitle}>
-                      Share your thoughts with the group
-                    </Text>
-                  </View>
-                  <Text style={styles.startDiscussionArrow}>➔</Text>
-                </TouchableOpacity>
+          <TouchableOpacity onPress={() => router.replace('/(member)/dashboard')}>
+            <Text style={styles.returnButton}>🏠 Dashboard</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
-                {/* ✅ Private Messages Button with Unread Badge */}
-                <TouchableOpacity 
-                  style={styles.privateMessagesButton}
-                  onPress={() => router.push('/(member)/private-chat-list')}
-                >
-                  <View style={styles.privateMessagesLeft}>
-                    <Text style={styles.privateMessagesIcon}>✉️</Text>
-                    <View style={styles.privateMessagesTextContainer}>
-                      <Text style={styles.privateMessagesTitle}>Private Messages</Text>
-                      <Text style={styles.privateMessagesSubtitle}>
-                        Chat directly with group members
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={styles.privateMessagesRight}>
-                    {unreadPrivateMessages > 0 && (
-                      <View style={styles.unreadBadge}>
-                        <Text style={styles.unreadBadgeText}>
-                          {unreadPrivateMessages > 99 ? '99+' : unreadPrivateMessages}
-                        </Text>
-                      </View>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[styles.content, isDesktop && styles.contentDesktop]}>
+          {/* Tabs + ⋮ menu on the same line */}
+<View style={styles.tabRow}>
+  <View style={styles.tabContainer}>
+    <TouchableOpacity
+      style={[styles.tab, activeTab === 'discussions' && styles.activeTab]}
+      onPress={() => setActiveTab('discussions')}
+    >
+      <Text style={[styles.tabText, activeTab === 'discussions' && styles.activeTabText]}>
+        💬 Discussions ({discussions.length})
+      </Text>
+    </TouchableOpacity>
+    <TouchableOpacity
+      style={[styles.tab, activeTab === 'announcements' && styles.activeTab]}
+      onPress={() => setActiveTab('announcements')}
+    >
+      <Text style={[styles.tabText, activeTab === 'announcements' && styles.activeTabText]}>
+        📢 Announcements ({adminNotifications.length})
+      </Text>
+    </TouchableOpacity>
+  </View>
+
+  {!!groupId && (
+    <TouchableOpacity
+      style={styles.menuBtn}
+      onPress={() => setShowMenu(true)}
+      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+    >
+      <Text style={styles.menuBtnText}>⋮</Text>
+      {unreadPrivateMessages > 0 && <View style={styles.menuDot} />}
+    </TouchableOpacity>
+  )}
+</View>
+
+          {!groupId ? (
+            <View style={styles.noGroupContainer}>
+              <Text style={styles.noGroupText}>No group available</Text>
+              <Text style={styles.noGroupSubtext}>
+                You need to be part of a group to participate in communications.
+              </Text>
+              <TouchableOpacity style={styles.refreshButton} onPress={initializeChat}>
+                <Text style={styles.refreshButtonText}>Refresh</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <>
+              
+
+              {list.length === 0 ? (
+                <View style={[styles.card, styles.emptyState]}>
+                  <Text style={styles.emptyIcon}>{activeTab === 'discussions' ? '💬' : '📢'}</Text>
+                  <Text style={styles.emptyTitle}>
+                    {activeTab === 'discussions' ? 'No discussions yet' : 'No announcements for you'}
+                  </Text>
+                  <Text style={styles.emptyText}>
+                    {activeTab === 'discussions'
+                      ? 'Be the first to start a conversation!'
+                      : "You'll see admin announcements here when they're sent to you!"}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.cardGrid}>
+                  {activeTab === 'discussions'
+                    ? discussions.map(renderDiscussionCard)
+                    : adminNotifications.map(renderAnnouncementCard)}
+                </View>
+              )}
+            </>
+          )}
+        </View>
+      </ScrollView>
+
+      {/* Post details popup: full post, comments, reply box */}
+      <Modal visible={!!activePost} transparent animationType="fade" onRequestClose={() => setOpenPost(null)}>
+        <KeyboardAvoidingView
+          style={styles.popupOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={[styles.popupCard, styles.postPopup]}>
+            {activePost && openPost && (
+              <>
+                {/* Post */}
+                <View style={styles.popupHeader}>
+                  <View style={{ flex: 1 }}>
+                    {openPost.announcement ? (
+                      <>
+                        <Text style={styles.announcementBadge}>{getNotificationBadge(activePost.type)}</Text>
+                        <Text style={styles.announcementTitle}>{getAdminNotificationTitle(activePost)}</Text>
+                      </>
+                    ) : (
+                      <Text style={styles.popupAuthor}>{getDisplayName(activePost)}</Text>
                     )}
-                    <Text style={styles.privateMessagesArrow}>➔</Text>
+                    <Text style={styles.cardDate}>{formatWhen(activePost.createdOn)}</Text>
                   </View>
-                </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setOpenPost(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                    <Text style={styles.popupClose}>✕</Text>
+                  </TouchableOpacity>
+                </View>
 
-                <Text style={styles.sectionTitle}>Group Discussions</Text>
-                {discussions.length === 0 ? (
-                  <View style={styles.noPosts}>
-                    <Text style={styles.noPostsText}>No discussions yet</Text>
-                    <Text style={styles.noPostsSubtext}>
-                      Be the first to start a conversation!
-                    </Text>
-                  </View>
-                ) : (
-                  <FlatList
-                    data={discussions}
-                    renderItem={renderDiscussion}
-                    keyExtractor={(item) => item.id}
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={styles.postsList}
+                <ScrollView style={styles.popupScroll} showsVerticalScrollIndicator={false}>
+                  <Text style={styles.popupMessage}>{activePost.messageContent}</Text>
+
+                  <Text style={styles.commentsTitle}>
+                    {openPost.announcement ? 'Member feedback' : 'Comments'} ({activePost.comments?.length || 0})
+                  </Text>
+
+                  {activePost.comments?.length === 0 && (
+                    <Text style={styles.noComments}>No comments yet. Be the first!</Text>
+                  )}
+
+                  {activePost.comments?.map((comment) => (
+                    <View key={comment.id} style={styles.commentCard}>
+                      <View style={styles.commentHeader}>
+                        <Text style={styles.commentAuthor}>{getDisplayName(comment)}</Text>
+                        <Text style={styles.commentDate}>{formatWhen(comment.createdOn)}</Text>
+                      </View>
+                      <Text style={styles.commentText}>{comment.messageContent}</Text>
+                    </View>
+                  ))}
+                </ScrollView>
+
+                {/* Reply box */}
+                <View style={styles.commentInputContainer}>
+                  <TextInput
+                    style={styles.commentInput}
+                    value={commentValue}
+                    onChangeText={setCommentValue}
+                    placeholder={openPost.announcement ? 'Share your thoughts...' : 'Write a comment...'}
+                    placeholderTextColor="#999"
+                    multiline
                   />
-                )}
-              </>
-            ) : (
-              <>
-                <Text style={styles.sectionTitle}>My Announcements</Text>
-                {adminNotifications.length === 0 ? (
-                  <View style={styles.noPosts}>
-                    <Text style={styles.noPostsText}>No announcements for you</Text>
-                    <Text style={styles.noPostsSubtext}>
-                      You'll see admin announcements here when they're sent to you!
-                    </Text>
-                  </View>
-                ) : (
-                  <FlatList
-                    data={adminNotifications}
-                    renderItem={renderAnnouncement}
-                    keyExtractor={(item) => item.id}
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={styles.postsList}
-                  />
-                )}
+                  <TouchableOpacity
+                    style={[styles.commentButton, !commentValue.trim() && styles.commentButtonDisabled]}
+                    onPress={() => createComment(activePost.id, commentValue, openPost.announcement)}
+                    disabled={!commentValue.trim()}
+                  >
+                    <Text style={styles.commentButtonText}>{openPost.announcement ? 'Comment' : 'Post'}</Text>
+                  </TouchableOpacity>
+                </View>
               </>
             )}
-          </>
-        )}
-      </KeyboardAvoidingView>
-
-      <Modal
-        visible={showCreatePostModal}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setShowCreatePostModal(false)}
-      >
-        <SafeAreaView style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Start New Discussion</Text>
-            <TouchableOpacity 
-              style={styles.closeButton}
-              onPress={() => setShowCreatePostModal(false)}
-            >
-              <Text style={styles.closeButtonText}>✕</Text>
-            </TouchableOpacity>
           </View>
-          
-          <View style={styles.modalContent}>
-            <Text style={styles.createPostLabel}>
-              What would you like to discuss with the group?
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ⋮ menu */}
+<Modal visible={showMenu} transparent animationType="fade" onRequestClose={() => setShowMenu(false)}>
+  <TouchableOpacity style={styles.menuOverlay} activeOpacity={1} onPress={() => setShowMenu(false)}>
+    <View style={styles.menuCard}>
+      <TouchableOpacity
+        style={styles.menuItem}
+        onPress={() => {
+          setShowMenu(false);
+          setShowCreatePostModal(true);
+        }}
+      >
+        <Text style={styles.menuItemText}>💬 Start discussion</Text>
+      </TouchableOpacity>
+
+      <View style={styles.menuDivider} />
+
+      <TouchableOpacity
+        style={styles.menuItem}
+        onPress={() => {
+          setShowMenu(false);
+          router.push('/(member)/private-chat-list');
+        }}
+      >
+        <Text style={styles.menuItemText}>✉️ Private messages</Text>
+        {unreadPrivateMessages > 0 && (
+          <View style={styles.unreadBadge}>
+            <Text style={styles.unreadBadgeText}>
+              {unreadPrivateMessages > 99 ? '99+' : unreadPrivateMessages}
             </Text>
+          </View>
+        )}
+      </TouchableOpacity>
+    </View>
+  </TouchableOpacity>
+</Modal>
+
+{/* Start discussion popup */}
+      <Modal visible={showCreatePostModal} transparent animationType="fade" onRequestClose={() => setShowCreatePostModal(false)}>
+        <KeyboardAvoidingView
+          style={styles.popupOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>Start a Discussion</Text>
             <TextInput
               style={styles.modalPostInput}
               value={newPost}
@@ -660,39 +657,45 @@ function GroupChatScreen() {
               placeholder="Share your thoughts, ask questions, or start a conversation..."
               placeholderTextColor="#999"
               multiline
-              numberOfLines={8}
+              numberOfLines={6}
               maxLength={500}
               autoFocus
             />
-            <Text style={styles.charCount}>
-              {newPost.length}/500 characters
-            </Text>
-            
-            <View style={styles.modalActions}>
-              <TouchableOpacity 
-                style={styles.cancelButton}
-                onPress={() => setShowCreatePostModal(false)}
-              >
-                <Text style={styles.cancelButtonText}>Cancel</Text>
+            <Text style={styles.charCount}>{newPost.length}/500</Text>
+
+            <View style={styles.popupButtons}>
+              <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setShowCreatePostModal(false)}>
+                <Text style={styles.popupCancelText}>Cancel</Text>
               </TouchableOpacity>
-              
-              <TouchableOpacity 
-                style={[
-                  styles.modalPostButton,
-                  (!newPost.trim() || posting) && styles.modalPostButtonDisabled
-                ]}
+              <TouchableOpacity
+                style={[styles.popupBtn, (!newPost.trim() || posting) && styles.popupBtnDisabled]}
                 onPress={createPost}
                 disabled={!newPost.trim() || posting}
               >
                 {posting ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <Text style={styles.modalPostButtonText}>Post Discussion</Text>
+                  <Text style={styles.popupOkText}>Post</Text>
                 )}
               </TouchableOpacity>
             </View>
           </View>
-        </SafeAreaView>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Message popup (errors / info) */}
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupInfoMessage}>{popup?.message}</Text>
+            <View style={styles.popupButtons}>
+              <TouchableOpacity style={styles.popupBtn} onPress={() => setPopup(null)}>
+                <Text style={styles.popupOkText}>OK</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
 
       <MemberBottomNav current="Groupchat" />
@@ -701,434 +704,129 @@ function GroupChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#E3F2FD' },
+  safeArea: { flex: 1, backgroundColor: '#E8F5E8' },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 15,
-    paddingVertical: 12,
-    backgroundColor: '#BBDEFB',
-    borderBottomWidth: 1,
-    borderBottomColor: '#90CAF9',
+    paddingVertical: 10,
+    backgroundColor: '#C8E6C9',
+borderBottomWidth: 1,
+borderBottomColor: '#A5D6A7',
   },
   logo: { width: 30, height: 30, resizeMode: 'contain', marginRight: 8 },
   logoText: { fontSize: 18, fontWeight: 'bold', color: '#000' },
-  chatTitle: { fontSize: 16, fontWeight: 'bold', color: '#1565C0' },
-  returnButton: { color: '#1565C0', fontWeight: 'bold', fontSize: 14 },
-  container: { flex: 1, paddingHorizontal: 16 },
-  
-  tabContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#fff',
-    marginHorizontal: 16,
-    marginTop: 8,
-    borderRadius: 8,
-    padding: 4,
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: 8,
-    alignItems: 'center',
-    borderRadius: 6,
-  },
-  activeTab: {
-    backgroundColor: '#1976D2',
-  },
-  tabText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#666',
-  },
-  activeTabText: {
-    color: '#fff',
-    fontWeight: 'bold',
-  },
+  returnButton: { color: '#2E7D32', fontWeight: 'bold', fontSize: 14 },
 
-  startDiscussionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  scroll: { flex: 1 },
+  scrollContent: { paddingBottom: 100 },
+  content: { paddingHorizontal: 10, paddingTop: 10 },
+  contentDesktop: { paddingHorizontal: 20, paddingTop: 20, width: '100%', maxWidth: 1100, alignSelf: 'center' },
+
+  // Tabs
+  tabRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 20 },
+tabContainer: { flex: 1, flexDirection: 'row', backgroundColor: '#fff', borderRadius: 8, padding: 3 },
+
+menuBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+menuBtnText: { fontSize: 22, fontWeight: 'bold', color: '#475569', lineHeight: 26 },
+menuDot: { position: 'absolute', top: 4, right: 4, width: 9, height: 9, borderRadius: 5, backgroundColor: '#F44336' },
+
+menuOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.15)', alignItems: 'flex-end', paddingTop: 110, paddingRight: 12 },
+menuCard: { backgroundColor: '#fff', borderRadius: 12, minWidth: 200, paddingVertical: 4, elevation: 6, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.15, shadowRadius: 6 },
+menuItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 16 },
+menuItemText: { fontSize: 14, fontWeight: '600', color: '#333' },
+menuDivider: { height: 1, backgroundColor: '#E9ECEF', marginHorizontal: 10 },
+  tab: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6 },
+  activeTab: { backgroundColor: '#4CAF50' },
+  tabText: { fontSize: 12, fontWeight: '500', color: '#666' },
+  activeTabText: { color: '#fff', fontWeight: 'bold' },
+
+  // Action buttons (same line)
+  actionRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1 },
+  startBtn: { backgroundColor: '#FFFFFF', borderColor: '#BBDEFB' },
+  startBtnText: { fontSize: 12, fontWeight: 'bold', color: '#1976D2' },
+  privateBtn: { backgroundColor: '#E8F5E9', borderColor: '#C8E6C9' },
+  privateBtnText: { fontSize: 12, fontWeight: 'bold', color: '#2E7D32' },
+  unreadBadge: { backgroundColor: '#F44336', borderRadius: 10, minWidth: 18, height: 18, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 5, marginLeft: 6 },
+  unreadBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: 'bold' },
+
+  // Cards
+  cardGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  card: {
     backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 12,
-    marginVertical: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 10,
+    borderRadius: 10,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    elevation: 2,
   },
-  startDiscussionIcon: {
-    fontSize: 24,
-    marginRight: 12,
-  },
-  startDiscussionTextContainer: {
-    flex: 1,
-  },
-  startDiscussionTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#1976D2',
-    marginBottom: 2,
-  },
-  startDiscussionSubtitle: {
-    fontSize: 14,
-    color: '#666',
-  },
-  startDiscussionArrow: {
-    fontSize: 18,
-    color: '#1976D2',
-    fontWeight: 'bold',
-  },
+  announcementCard: { borderLeftWidth: 4, borderLeftColor: '#FF9800', backgroundColor: '#FFF8EE' },
+  cardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  avatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#C8E6C9', alignItems: 'center', justifyContent: 'center' },
+avatarText: { fontSize: 13, fontWeight: 'bold', color: '#2E7D32' },
+  cardAuthor: { fontSize: 13, fontWeight: 'bold', color: '#333' },
+  cardDate: { fontSize: 10, color: '#888', marginTop: 1 },
+  moreBtn: { paddingHorizontal: 8, paddingVertical: 0, borderRadius: 12, backgroundColor: '#F1F5F9' },
+  moreBtnText: { fontSize: 18, fontWeight: 'bold', color: '#475569', lineHeight: 22 },
+  cardMessage: { fontSize: 13, color: '#333', lineHeight: 18 },
+  cardFooter: { fontSize: 11, color: '#64748B', marginTop: 8 },
+  announcementBadge: { fontSize: 10, fontWeight: 'bold', color: '#F57C00' },
+  announcementTitle: { fontSize: 13, fontWeight: 'bold', color: '#E65100', marginBottom: 2 },
 
-  // ✅ Updated Private Messages Button with Badge
-  privateMessagesButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#E8F5E9',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-    borderWidth: 1,
-    borderColor: '#C8E6C9',
-  },
-  privateMessagesLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  privateMessagesRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  privateMessagesIcon: {
-    fontSize: 24,
-    marginRight: 12,
-  },
-  privateMessagesTextContainer: {
-    flex: 1,
-  },
-  privateMessagesTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-    marginBottom: 2,
-  },
-  privateMessagesSubtitle: {
-    fontSize: 14,
-    color: '#666',
-  },
-  privateMessagesArrow: {
-    fontSize: 18,
-    color: '#2E7D32',
-    fontWeight: 'bold',
-  },
-  unreadBadge: {
-    backgroundColor: '#F44336',
-    borderRadius: 12,
-    minWidth: 22,
-    height: 22,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 6,
-    marginRight: 8,
-  },
-  unreadBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: 'bold',
-  },
+  // Empty / no group / loading
+  emptyState: { alignItems: 'center', padding: 30, width: '100%' },
+  emptyIcon: { fontSize: 36, marginBottom: 6 },
+  emptyTitle: { fontSize: 14, fontWeight: 'bold', color: '#555', marginBottom: 4 },
+  emptyText: { fontSize: 12, color: '#888', textAlign: 'center' },
+  noGroupContainer: { alignItems: 'center', padding: 30 },
+  noGroupText: { fontSize: 16, fontWeight: 'bold', color: '#666', marginBottom: 6 },
+  noGroupSubtext: { fontSize: 13, color: '#999', textAlign: 'center', marginBottom: 14 },
+  refreshButton: { backgroundColor: '#4CAF50', paddingHorizontal: 20, paddingVertical: 9, borderRadius: 8 },
+  refreshButtonText: { color: '#fff', fontWeight: 'bold' },
+  loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  loadingText: { marginTop: 10, color: '#666', fontSize: 15 },
 
-  modalContainer: {
-    flex: 1,
-    backgroundColor: '#fff',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E0E0E0',
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  closeButton: {
-    padding: 4,
-  },
-  closeButtonText: {
-    fontSize: 20,
-    color: '#666',
-    fontWeight: 'bold',
-  },
-  modalContent: {
-    flex: 1,
-    padding: 16,
-  },
-  createPostLabel: {
-    fontSize: 16,
-    color: '#333',
-    marginBottom: 12,
-    fontWeight: '500',
-  },
-  modalPostInput: {
-    backgroundColor: '#F8F9FA',
-    borderWidth: 1,
-    borderColor: '#E9ECEF',
-    borderRadius: 8,
-    padding: 16,
-    fontSize: 16,
-    minHeight: 150,
-    textAlignVertical: 'top',
-    marginBottom: 8,
-  },
-  modalActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 'auto',
-    paddingTop: 20,
-  },
-  cancelButton: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#6C757D',
-  },
-  cancelButtonText: {
-    color: '#6C757D',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
-  modalPostButton: {
-    backgroundColor: '#1976D2',
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 8,
-    minWidth: 140,
-    alignItems: 'center',
-  },
-  modalPostButtonDisabled: {
-    backgroundColor: '#BBDEFB',
-  },
-  modalPostButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
+  // Popups
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 20 },
+  popupCard: { width: '100%', maxWidth: 400, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000', marginBottom: 10, textAlign: 'center' },
+  popupInfoMessage: { fontSize: 13, color: '#333', textAlign: 'center', marginBottom: 12 },
+  popupButtons: { flexDirection: 'row', gap: 10, marginTop: 10 },
+  popupBtn: { flex: 1, backgroundColor: '#4CAF50', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+popupBtnDisabled: { backgroundColor: '#C8E6C9' },
+  popupCancel: { backgroundColor: '#EEEEEE' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  popupCancelText: { color: '#000000', fontWeight: 'bold', fontSize: 13 },
 
-  loadingContainer: { 
-    flex: 1, 
-    justifyContent: 'center', 
-    alignItems: 'center' 
-  },
-  loadingText: {
-    marginTop: 10,
-    color: '#666',
-    fontSize: 16,
-  },
-  noGroupContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  noGroupText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#666',
-    marginBottom: 8,
-  },
-  noGroupSubtext: {
-    fontSize: 14,
-    color: '#999',
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  refreshButton: {
-    backgroundColor: '#1976D2',
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 8,
-  },
-  refreshButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-  },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 16,
-  },
-  postsList: {
-    paddingBottom: 20,
-  },
-  postCard: {
-    backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  announcementCard: {
-    borderLeftWidth: 4,
-    borderLeftColor: '#FF9800',
-    backgroundColor: '#FFF3E0',
-  },
-  postHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 8,
-  },
-  announcementHeader: {
-    marginBottom: 8,
-  },
-  announcementBadge: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#FF9800',
-    marginBottom: 4,
-  },
-  postAuthor: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#333',
-    flex: 1,
-  },
-  postDate: {
-    fontSize: 12,
-    color: '#6C757D',
-  },
-  postTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#1976D2',
-    marginBottom: 8,
-  },
-  announcementTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#FF9800',
-    marginBottom: 8,
-  },
-  postMessage: {
-    fontSize: 16,
-    color: '#333',
-    lineHeight: 20,
-    marginBottom: 16,
-  },
-  announcementMessage: {
-    fontSize: 16,
-    color: '#333',
-    lineHeight: 20,
-    marginBottom: 16,
-  },
-  commentsSection: {
-    borderTopWidth: 1,
-    borderTopColor: '#E9ECEF',
-    paddingTop: 12,
-  },
-  commentsTitle: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#495057',
-    marginBottom: 8,
-  },
-  commentCard: {
-    backgroundColor: '#F8F9FA',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 8,
-  },
-  commentHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  commentAuthor: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#495057',
-  },
-  commentDate: {
-    fontSize: 10,
-    color: '#6C757D',
-  },
-  commentText: {
-    fontSize: 14,
-    color: '#333',
-    lineHeight: 18,
-  },
-  commentInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    marginTop: 8,
-  },
-  commentInput: {
-    flex: 1,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#E9ECEF',
-    borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 14,
-    marginRight: 8,
-    maxHeight: 80,
-  },
-  commentButton: {
-    backgroundColor: '#28A745',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-  },
-  commentButtonDisabled: {
-    backgroundColor: '#C3E6CB',
-  },
-  commentButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 12,
-  },
-  noPosts: {
-    alignItems: 'center',
-    paddingVertical: 40,
-  },
-  noPostsText: {
-    fontSize: 18,
-    color: '#6C757D',
-    marginBottom: 8,
-  },
-  noPostsSubtext: {
-    fontSize: 14,
-    color: '#ADB5BD',
-    textAlign: 'center',
-  },
-  charCount: {
-    fontSize: 12,
-    color: '#6C757D',
-    textAlign: 'right',
-    marginBottom: 16,
-  },
+  // Post popup
+  postPopup: { maxWidth: 480, maxHeight: '85%' },
+  popupHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 8 },
+  popupAuthor: { fontSize: 14, fontWeight: 'bold', color: '#333' },
+  popupClose: { fontSize: 18, color: '#666', fontWeight: 'bold' },
+  popupScroll: { flexGrow: 0, flexShrink: 1 },
+  popupMessage: { fontSize: 14, color: '#333', lineHeight: 20, marginBottom: 12 },
+  commentsTitle: { fontSize: 13, fontWeight: 'bold', color: '#495057', marginBottom: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#E9ECEF' },
+  noComments: { fontSize: 12, color: '#888', fontStyle: 'italic', marginBottom: 8 },
+  commentCard: { backgroundColor: '#F8F9FA', padding: 10, borderRadius: 8, marginBottom: 6 },
+  commentHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 },
+  commentAuthor: { fontSize: 12, fontWeight: '600', color: '#495057' },
+  commentDate: { fontSize: 10, color: '#6C757D' },
+  commentText: { fontSize: 13, color: '#333', lineHeight: 18 },
+  commentInputContainer: { flexDirection: 'row', alignItems: 'flex-end', marginTop: 10 },
+  commentInput: { flex: 1, backgroundColor: '#fff', borderWidth: 1, borderColor: '#E9ECEF', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, marginRight: 8, maxHeight: 80 },
+  commentButton: { backgroundColor: '#28A745', paddingHorizontal: 14, paddingVertical: 9, borderRadius: 20 },
+  commentButtonDisabled: { backgroundColor: '#C3E6CB' },
+  commentButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
+
+  // Start discussion popup
+  modalPostInput: { backgroundColor: '#F8F9FA', borderWidth: 1, borderColor: '#E9ECEF', borderRadius: 8, padding: 12, fontSize: 14, minHeight: 110, textAlignVertical: 'top' },
+  charCount: { fontSize: 11, color: '#6C757D', textAlign: 'right', marginTop: 4 },
 });
 
 export default GroupChatScreen;

@@ -10,24 +10,17 @@ import {
   RefreshControl,
   Platform,
   Alert,
+  Modal,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MemberBottomNav from '../../components/MemberBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// Alert helper function
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    Alert.alert(title, message, [{ text: 'OK', onPress: onOk }]);
-  }
-};
+
 
 // Interfaces
 interface DividendDeclaration {
@@ -57,6 +50,8 @@ interface Group {
 }
 
 export default function DividendsScreen() {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;   
   const [memberId, setMemberId] = useState<string | null>(null);
   const [memberName, setMemberName] = useState('');
   const [groupName, setGroupName] = useState('');
@@ -68,6 +63,10 @@ export default function DividendsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [totalDividendsEarned, setTotalDividendsEarned] = useState(0);
+    const [popup, setPopup] = useState<{ title: string; message: string; onConfirm?: () => void } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
 
   const fetchGroupName = async (groupId: string) => {
     try {
@@ -180,36 +179,37 @@ export default function DividendsScreen() {
     }
   };
 
-  const requestPayment = async (dividendId: string, amount: number) => {
-    showAlert(
-      'Request Payment',
-      `Request KES ${amount.toLocaleString()} to be sent to your M-PESA?`,
-      async () => {
-        try {
-          const res = await fetch(`${BASE_URL}/dividends/${dividendId}/request-payment`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ paymentMethod: 'MPESA' })
-          });
-          
-          if (res.ok) {
-            showAlert('Success', 'Payment request submitted! You will receive the amount shortly.', async () => {
-              if (memberId) {
-                const storedGroupId = await AsyncStorage.getItem('userGroupId');
-                if (storedGroupId) {
-                  await fetchDividendsData(memberId, storedGroupId);
-                }
-              }
-            });
-          } else {
-            const error = await res.text();
-            showAlert('Error', `Failed to request payment: ${error}`);
-          }
-        } catch (error) {
-          showAlert('Error', 'Connection failed. Please try again.');
-        }
+     const submitPayment = async (dividendId: string) => {
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${BASE_URL}/dividends/${dividendId}/request-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentMethod: 'MPESA' }),
+      });
+      if (!res.ok) {
+        showAlert('Error', `Failed to request payment: ${await res.text()}`);
+        return;
       }
-    );
+      const groupId = await AsyncStorage.getItem('userGroupId');
+      if (memberId && groupId) await fetchDividendsData(memberId, groupId);
+      showAlert('Success', 'Payment request submitted!');
+    } catch {
+      showAlert('Error', 'Connection failed. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const requestPayment = (dividendId: string, amount: number) => {
+    setPopup({
+      title: 'Request Payment',
+      message: `Request KES ${amount.toLocaleString()} to be sent to your M-PESA?`,
+      onConfirm: () => {
+        setPopup(null);
+        submitPayment(dividendId);
+      },
+    });
   };
 
   if (loading) {
@@ -223,19 +223,21 @@ export default function DividendsScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header - Matching Loan Screen */}
-      <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.brandText}>
-            <Text style={styles.brandMan}>MAN</Text>
-            <Text style={styles.brandPower}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={styles.logoContainer}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.brandText}>
+              <Text style={styles.brandMan}>MAN</Text>
+              <Text style={styles.brandPower}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.dashboardButton} onPress={() => router.replace('/(member)/dashboard')}>
+            <Text style={styles.dashboardButtonText}>🏠 Dashboard</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity style={styles.dashboardButton} onPress={() => router.replace('/(member)/dashboard')}>
-          <Text style={styles.dashboardButtonText}>🏠 Dashboard</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       <ScrollView
         style={styles.scrollContainer}
@@ -243,51 +245,37 @@ export default function DividendsScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#388E3C']} />
         }
       >
-        <View style={styles.contentContainer}>
-          {/* Title Section */}
-          <View style={styles.titleSection}>
-            <Text style={styles.titleText}>💰 Dividends</Text>
-            <Text style={styles.subtitleText}>Your Share of Sacco Profits</Text>
-            <Text style={styles.groupSubtitle}>{groupName}</Text>
-          </View>
-
-          {/* Member Info Card */}
-          <View style={styles.memberCard}>
-            <Text style={styles.memberName}>{memberName}</Text>
-            <Text style={styles.memberShares}>Total Shares: KES {totalShares.toLocaleString()}</Text>
-          </View>
-
-          {/* Current Declaration Card */}
-          {currentDeclaration && currentDeclaration.status === 'APPROVED' && (
-            <View style={styles.declarationCard}>
-              <View style={styles.declarationHeader}>
-                <Text style={styles.declarationIcon}>📢</Text>
-                <View>
-                  <Text style={styles.declarationTitle}>Current Dividend Declaration</Text>
-                  <Text style={styles.declarationYear}>Year: {currentDeclaration.financialYear}</Text>
-                </View>
-              </View>
-              <View style={styles.declarationDetails}>
-                <Text style={styles.rateText}>
-                  Rate: <Text style={styles.rateValue}>{currentDeclaration.percentageRate}%</Text>
-                </Text>
-                <Text style={styles.declarationDate}>
-                  Declared: {new Date(currentDeclaration.declaredDate).toLocaleDateString()}
-                </Text>
-              </View>
+        <View style={[styles.contentContainer, isDesktop && styles.contentDesktop]}>
+                    {/* Summary row */}
+                    <View style={styles.statRow}>
+            <View style={[styles.statCard, styles.tintGreen, isDesktop ? styles.statThird : styles.statHalf]}>
+              <Text style={styles.statTitle}>Dividends</Text>
+              <Text style={styles.statSub} numberOfLines={1}>{groupName}</Text>
             </View>
-          )}
+
+            <View style={[styles.statCard, styles.tintBlue, isDesktop ? styles.statThird : styles.statHalf]}>
+              <Text style={styles.statTitle} numberOfLines={1}>{memberName}</Text>
+              <Text style={styles.statSub}>Shares: KES {totalShares.toLocaleString()}</Text>
+            </View>
+
+            <View style={[styles.statCard, styles.tintGold, isDesktop ? styles.statThird : styles.statFull]}>
+              <Text style={styles.statSub}>Total Dividends Earned</Text>
+              <Text style={styles.statAmount}>KES {totalDividendsEarned.toLocaleString()}</Text>
+            </View>
+          </View>
+
+          
 
           {/* Total Dividends Earned Card */}
-          <View style={styles.totalCard}>
+          {/* <View style={styles.totalCard}>
             <Text style={styles.totalLabel}>Total Dividends Earned (All Time)</Text>
             <Text style={styles.totalAmount}>KES {totalDividendsEarned.toLocaleString()}</Text>
-          </View>
+          </View> */}
 
           {/* Available Dividends Section */}
           {availableDividends.length > 0 && (
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>💰 Available for Payout</Text>
+              <Text style={styles.sectionTitle}>Available for Payout</Text>
               <Text style={styles.sectionSubtitle}>
                 These dividends are ready to be sent to your M-PESA
               </Text>
@@ -322,7 +310,8 @@ export default function DividendsScreen() {
                   
                   {dividend.paymentStatus !== 'PROCESSING' && (
                     <TouchableOpacity 
-                      style={styles.requestBtn}
+                      style={[styles.requestBtn, submitting && { opacity: 0.5 }]}
+                      disabled={submitting}
                       onPress={() => requestPayment(dividend.id, dividend.dividendAmount)}
                     >
                       <Text style={styles.requestBtnText}>📱 Request Payment via M-PESA</Text>
@@ -340,32 +329,42 @@ export default function DividendsScreen() {
             </View>
           )}
 
-          {/* No Available Dividends Message */}
-          {availableDividends.length === 0 && currentDeclaration && (
-            <View style={styles.infoContainer}>
-              <Text style={styles.infoIcon}>📭</Text>
-              <Text style={styles.infoTitle}>No Dividends Available for {currentDeclaration.financialYear}</Text>
-              <Text style={styles.infoText}>
-                Dividends have been declared for {currentDeclaration.financialYear} at {currentDeclaration.percentageRate}%,{'\n\n'}
-                Your contributions for {currentDeclaration.financialYear}: <Text style={{ fontWeight: 'bold', color: '#2196F3' }}>KES {yearShares.toLocaleString()}</Text>{'\n'}
-                Your total shares (all time): KES {totalShares.toLocaleString()}{'\n\n'}
-                💡 Dividends are calculated based on contributions made DURING the declared year only.
-                {yearShares === 0 ? ' You made no contributions in this year.' : ''}
-              </Text>
-            </View>
-          )}
-
           {/* No Declaration Message */}
-          {!currentDeclaration && (
-            <View style={styles.infoContainer}>
-              <Text style={styles.infoIcon}>⏳</Text>
-              <Text style={styles.infoTitle}>No Active Dividend Declaration</Text>
+                    <View style={[styles.infoRowWrap, isDesktop && styles.infoRowDesktop]}>
+            <View style={[styles.glassBox, isDesktop && styles.flexOne]}>
+              {currentDeclaration?.status === 'APPROVED' ? (
+                <>
+                  <Text style={styles.infoTitle}>📢 Dividend {currentDeclaration.financialYear}</Text>
+                  <Text style={styles.infoText}>
+                    Rate: {currentDeclaration.percentageRate}% · Declared:{' '}
+                    {new Date(currentDeclaration.declaredDate).toLocaleDateString()}
+                  </Text>
+                  {availableDividends.length === 0 && (
+                    <Text style={styles.infoText}>
+                      No payout available. Your contributions that year: KES {yearShares.toLocaleString()}
+                    </Text>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Text style={styles.infoTitle}>⏳ No Active Declaration</Text>
+                  <Text style={styles.infoText}>
+                    Dividends are declared annually by management. Please check back later.
+                  </Text>
+                </>
+              )}
+            </View>
+
+            <View style={[styles.glassBox, isDesktop && styles.flexOne]}>
+              <Text style={styles.infoTitle}>ℹ️ About Dividends</Text>
               <Text style={styles.infoText}>
-                There is no dividend declaration available at this time. 
-                Dividends are declared annually by management. Please check back later.
+                • Declared annually based on Sacco profits{'\n'}
+                • Rate applies to that year's contributions{'\n'}
+                • Paid via M-PESA or bank transfer{'\n'}
+                • Management approves before distribution
               </Text>
             </View>
-          )}
+          </View>
 
           {/* Paid Dividends History */}
           {paidDividends.length > 0 && (
@@ -405,23 +404,49 @@ export default function DividendsScreen() {
             </View>
           )}
 
-          {/* Info Section */}
-          <View style={styles.infoCard}>
-            <Text style={styles.infoTitle}>ℹ️ About Dividends</Text>
-            <Text style={styles.infoText}>
-              • Dividends are declared annually based on Sacco profits{'\n'}
-              • Rate is a percentage of your contributions made during that year{'\n'}
-              • Payments are sent via M-PESA or bank transfer{'\n'}
-              • Management approves dividends before distribution
-            </Text>
-          </View>
+          
         </View>
       </ScrollView>
+
+            <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <View style={styles.popupButtons}>
+              {popup?.onConfirm && (
+                <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setPopup(null)}>
+                  <Text style={styles.popupCancelText}>Cancel</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.popupBtn}
+                disabled={submitting}
+                onPress={popup?.onConfirm ?? (() => setPopup(null))}
+              >
+                <Text style={styles.popupOkText}>{popup?.onConfirm ? 'Request' : 'OK'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <MemberBottomNav current="none" />
     </SafeAreaView>
   );
 }
+
+const glass = {
+  backgroundColor: 'rgba(255,255,255,0.75)',
+  borderWidth: 1,
+  borderColor: '#FFFFFF',
+  borderRadius: 12,
+  shadowColor: '#1B5E20',
+  shadowOffset: { width: 0, height: 2 },
+  shadowOpacity: 0.08,
+  shadowRadius: 8,
+  ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(12px)' } as any) : {}),
+};
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#E8F5E9' },
@@ -429,7 +454,7 @@ const styles = StyleSheet.create({
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#E8F5E9' },
   loadingText: { marginTop: 10, fontSize: 16, color: '#388E3C' },
   
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#C8E6C9', paddingHorizontal: 20, paddingVertical: 15 },
+    header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#C8E6C9', paddingHorizontal: 12, paddingVertical: 8 },
   logoContainer: { flexDirection: 'row', alignItems: 'center' },
   logo: { width: 30, height: 30, resizeMode: 'contain', marginRight: 8 },
   brandText: { fontSize: 20, fontWeight: 'bold' },
@@ -438,58 +463,67 @@ const styles = StyleSheet.create({
   dashboardButton: { paddingHorizontal: 15, paddingVertical: 8, borderRadius: 5 },
   dashboardButtonText: { color: '#388E3C', fontWeight: 'bold' },
   
-  contentContainer: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 20 },
-  
-  titleSection: { backgroundColor: '#C8E6C9', paddingVertical: 15, borderRadius: 8, alignItems: 'center', marginBottom: 20 },
-  titleText: { fontSize: 22, fontWeight: 'bold', color: '#1B5E20' },
-  subtitleText: { fontSize: 14, color: '#388E3C', marginTop: 5 },
-  groupSubtitle: { fontSize: 12, color: '#2E7D32', marginTop: 3 },
-  
-  memberCard: { backgroundColor: '#388E3C', marginBottom: 15, padding: 20, borderRadius: 12, alignItems: 'center' },
-  memberName: { fontSize: 20, fontWeight: 'bold', color: '#FFFFFF', marginBottom: 5 },
-  memberShares: { fontSize: 14, color: '#E8F5E9' },
-  
-  declarationCard: { backgroundColor: '#FFFFFF', marginBottom: 15, padding: 15, borderRadius: 12, elevation: 3 },
-  declarationHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
-  declarationIcon: { fontSize: 30, marginRight: 12 },
-  declarationTitle: { fontSize: 16, fontWeight: 'bold', color: '#1976D2' },
-  declarationYear: { fontSize: 14, color: '#666' },
-  declarationDetails: { borderTopWidth: 1, borderTopColor: '#E0E0E0', paddingTop: 12 },
-  rateText: { fontSize: 14, color: '#333', marginBottom: 4 },
-  rateValue: { fontWeight: 'bold', color: '#4CAF50', fontSize: 18 },
-  declarationDate: { fontSize: 12, color: '#999' },
-  
-  totalCard: { backgroundColor: '#2196F3', marginBottom: 15, padding: 20, borderRadius: 12, alignItems: 'center' },
-  totalLabel: { color: '#FFFFFF', fontSize: 14, opacity: 0.9 },
-  totalAmount: { color: '#FFFFFF', fontSize: 32, fontWeight: 'bold', marginTop: 5 },
-  
-  section: { marginBottom: 20 },
-  sectionTitle: { fontSize: 18, fontWeight: 'bold', color: '#1B5E20', marginBottom: 5 },
-  sectionSubtitle: { fontSize: 12, color: '#666', marginBottom: 15 },
-  
-  dividendCard: { backgroundColor: '#FFFFFF', borderRadius: 12, padding: 16, marginBottom: 12, elevation: 2 },
-  paidCard: { backgroundColor: '#F5F5F5', opacity: 0.9 },
-  dividendHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  dividendYear: { fontSize: 16, fontWeight: 'bold', color: '#333' },
-  statusBadge: { backgroundColor: '#FF9800', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
-  statusText: { fontSize: 12, color: '#FFFFFF', fontWeight: 'bold' },
-  paidBadge: { backgroundColor: '#4CAF50', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
-  paidBadgeText: { fontSize: 12, color: '#FFFFFF', fontWeight: 'bold' },
-  dividendDetails: { marginBottom: 12 },
-  detailRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
-  detailLabel: { fontSize: 14, color: '#666' },
-  detailValue: { fontSize: 14, color: '#333' },
-  dividendAmountValue: { fontSize: 18, fontWeight: 'bold', color: '#4CAF50' },
-  paidAmountValue: { fontSize: 16, fontWeight: 'bold', color: '#388E3C' },
-  requestBtn: { backgroundColor: '#4CAF50', padding: 14, borderRadius: 8, alignItems: 'center', marginTop: 8 },
-  requestBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 14 },
-  processingContainer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 8, gap: 10 },
-  processingText: { fontSize: 12, color: '#FF9800' },
-  
-  infoContainer: { backgroundColor: '#FFF3E0', marginBottom: 15, padding: 20, borderRadius: 12, alignItems: 'center' },
-  infoIcon: { fontSize: 48, marginBottom: 12 },
-  infoTitle: { fontSize: 18, fontWeight: 'bold', color: '#FF9800', marginBottom: 8, textAlign: 'center' },
-  infoText: { fontSize: 14, color: '#666', textAlign: 'center', lineHeight: 20 },
-  
-  infoCard: { backgroundColor: '#E3F2FD', marginBottom: 15, padding: 15, borderRadius: 8 },
+     contentContainer: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 12 },
+  contentDesktop: { paddingHorizontal: 20, paddingTop: 24, width: '100%', maxWidth: 1100, alignSelf: 'center' },
+
+  statRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+    statCard: { ...glass, paddingVertical: 8, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', minWidth: 0 },
+  statThird: { flex: 1 },
+  statHalf: { flexGrow: 1, flexBasis: '40%' },
+  statFull: { flexBasis: '100%' },
+  tintGreen: { backgroundColor: '#EEF7EE', borderColor: '#D9ECD9' },
+  tintBlue: { backgroundColor: '#EEF5FC', borderColor: '#D8E8F7' },
+  tintGold: { backgroundColor: '#FFF8E6', borderColor: '#F5E6BC' },
+   statTitle: { fontSize: 14, fontWeight: 'bold', color: '#000000' },
+  statSub: { fontSize: 11, color: '#000000', marginTop: 2 },
+  statAmount: { fontSize: 18, fontWeight: 'bold', color: '#000000' },
+
+  declarationCard: { ...glass, marginBottom: 8, padding: 10 },
+  declarationHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+  declarationIcon: { fontSize: 20, marginRight: 8 },
+  declarationTitle: { fontSize: 13, fontWeight: 'bold', color: '#1B5E20' },
+  declarationYear: { fontSize: 11, color: '#666' },
+  declarationDetails: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#E0E0E0', paddingTop: 6 },
+  rateText: { fontSize: 12, color: '#333' },
+  rateValue: { fontWeight: 'bold', color: '#2E7D32', fontSize: 14 },
+  declarationDate: { fontSize: 11, color: '#888' },
+
+  section: { marginBottom: 8 },
+  sectionTitle: { fontSize: 14, fontWeight: 'bold', color: '#1B5E20', marginBottom: 2 },
+  sectionSubtitle: { fontSize: 11, color: '#666', marginBottom: 8 },
+
+  dividendCard: { ...glass, padding: 10, marginBottom: 8 },
+  paidCard: {},
+  dividendHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  dividendYear: { fontSize: 13, fontWeight: 'bold', color: '#333' },
+  statusBadge: { backgroundColor: '#FF9800', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
+  statusText: { fontSize: 10, color: '#FFFFFF', fontWeight: 'bold' },
+  paidBadge: { backgroundColor: '#4CAF50', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
+  paidBadgeText: { fontSize: 10, color: '#FFFFFF', fontWeight: 'bold' },
+  dividendDetails: { marginBottom: 4 },
+  detailRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 3 },
+  detailLabel: { fontSize: 12, color: '#666' },
+  detailValue: { fontSize: 12, color: '#333' },
+  dividendAmountValue: { fontSize: 14, fontWeight: 'bold', color: '#2E7D32' },
+  paidAmountValue: { fontSize: 13, fontWeight: 'bold', color: '#2E7D32' },
+  requestBtn: { backgroundColor: '#4CAF50', padding: 10, borderRadius: 8, alignItems: 'center', marginTop: 4 },
+  requestBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 12 },
+  processingContainer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 4, gap: 8 },
+  processingText: { fontSize: 11, color: '#FF9800' },
+
+   infoRowWrap: { gap: 8, marginBottom: 8 },
+  infoRowDesktop: { flexDirection: 'row', alignItems: 'stretch' },
+  flexOne: { flex: 1 },
+  glassBox: { ...glass, padding: 10 },
+  infoTitle: { fontSize: 13, fontWeight: 'bold', color: '#1B5E20', marginBottom: 4 },
+  infoText: { fontSize: 11, color: '#555', lineHeight: 16 },
+    popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupButtons: { flexDirection: 'row', gap: 10 },
+  popupBtn: { flex: 1, backgroundColor: '#388E3C', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupCancel: { backgroundColor: '#EEEEEE' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  popupCancelText: { color: '#000000', fontWeight: 'bold', fontSize: 13 },
 });

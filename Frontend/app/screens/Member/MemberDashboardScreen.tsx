@@ -19,9 +19,10 @@ import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AuthContext } from '../../../app/_layout';
 import MemberBottomNav, { MemberDesktopNav } from '../../components/MemberBottomNav';
+import MemberDashboardCharts from '../../components/MemberDashboardCharts';
 import { Ionicons } from '@expo/vector-icons';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 interface LoggedInMember {
   id: string;
@@ -183,6 +184,7 @@ function MemberDashboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [upcomingMeetingsCount, setUpcomingMeetingsCount] = useState(0);
   const [totalGroupVolunteerContributions, setTotalGroupVolunteerContributions] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
@@ -291,6 +293,7 @@ function MemberDashboardScreen() {
       if (response.ok) {
         const allNotifications: Notification[] = await response.json();
         const userNotifications = allNotifications.filter((n) => n.member?.id === memberData.id);
+        setUnreadCount(userNotifications.filter((n) => !n.read).length);
         userNotifications.sort((a, b) => new Date(a.createdOn).getTime() - new Date(b.createdOn).getTime());
         const latest = userNotifications.length > 0 ? userNotifications[userNotifications.length - 1] : null;
 
@@ -551,7 +554,8 @@ function MemberDashboardScreen() {
   return (
     <SafeAreaView style={[styles.safeArea, isDarkMode && styles.darkSafeArea]}>
 
-      {/* HEADER */}
+      {/* HEADER (phone only, desktop header comes from the layout) */}
+      {!isDesktop && (
       <View style={[styles.headerContainer, isDarkMode && styles.darkHeaderContainer]}>
         <View style={styles.headerLeft}>
           <View style={styles.logoContainer}>
@@ -567,11 +571,16 @@ function MemberDashboardScreen() {
         </View>
 
         <View style={styles.headerRight}>
-          <TouchableOpacity style={styles.headerIconButton} onPress={toggleDarkMode}>
-            <Ionicons name={isDarkMode ? 'sunny' : 'moon'} size={22} color={isDarkMode ? '#FFD700' : '#4CAF50'} />
-            <Text style={[styles.headerIconText, isDarkMode && styles.darkHeaderIconText]}>
-              {isDarkMode ? 'Light' : 'Dark'}
-            </Text>
+                    <TouchableOpacity style={styles.headerIconButton} onPress={() => router.push('/(member)/notifications' as any)}>
+            <View>
+              <Ionicons name="notifications" size={22} color={isDarkMode ? '#FFD54F' : '#4CAF50'} />
+              {unreadCount > 0 && (
+                <View style={styles.notifBadge}>
+                  <Text style={styles.notifBadgeText}>{unreadCount > 99 ? '99+' : unreadCount}</Text>
+                </View>
+              )}
+            </View>
+            <Text style={[styles.headerIconText, isDarkMode && styles.darkHeaderIconText]}>Notifications</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={styles.headerIconButton} onPress={() => router.push('/(member)/profile')}>
@@ -585,13 +594,13 @@ function MemberDashboardScreen() {
           </TouchableOpacity>
         </View>
       </View>
-
+ )}
       {/* BODY (sidebar + content) */}
       <View style={{ flex: 1, flexDirection: isDesktop ? 'row' : 'column' }}>
 
-        {isDesktop && (
+        {/* {isDesktop && (
           <MemberDesktopNav current="home" isDarkMode={isDarkMode} />
-        )}
+        )} */}
 
         <View style={{ flex: 1 }}>
           <ScrollView
@@ -607,6 +616,25 @@ function MemberDashboardScreen() {
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.mainContent}>
+              {isDesktop ? (
+                <MemberDashboardCharts
+                  isDarkMode={isDarkMode}
+                  greeting={greeting}
+                  name={displayName}
+                  role={displayRole}
+                  totalContributed={totalContributed}
+                  contributionsCount={totalContributionsCount}
+                  upcomingMeetingsCount={upcomingMeetingsCount}
+                  volunteerTotal={totalGroupVolunteerContributions}
+                  contributions={contributions}
+                  activities={recentActivities}
+                  upcomingMeeting={upcomingMeeting}
+                  notification={notificationStatus}
+                  quickActions={quickActions}
+                  onNavigate={(route) => router.push(route as any)}
+                />
+              ) : (
+              <>
 
               {/* Welcome */}
               <View style={styles.welcomeSection}>
@@ -781,6 +809,8 @@ function MemberDashboardScreen() {
                 </Text>
               </View>
 
+              </>
+              )}
             </View>
           </ScrollView>
         </View>
@@ -830,7 +860,7 @@ function MemberDashboardScreen() {
         </View>
       </Modal>
 
-      <MemberBottomNav current="home" />
+      {!isDesktop && <MemberBottomNav current="home" />}
     </SafeAreaView>
   );
 }
@@ -862,6 +892,9 @@ const styles = StyleSheet.create({
   headerIconText: { fontSize: 9, color: '#2E7D32', marginTop: 2, fontWeight: '500', textAlign: 'center' },
   darkHeaderIconText: { color: '#90CAF9' },
   logoutText: { color: '#F44336' },
+
+  notifBadge: { position: 'absolute', top: -5, right: -9, minWidth: 16, height: 16, borderRadius: 8, backgroundColor: '#FF5722', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4 },
+  notifBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: 'bold' },
 
   scrollContent: { flexGrow: 1, paddingBottom: 140 },
   darkScrollContent: { backgroundColor: '#121212' },

@@ -21,7 +21,7 @@ import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import SuperAdminBottomNav from '../../components/SuperAdminBottomNav';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 interface AdminProfile {
   id: string;

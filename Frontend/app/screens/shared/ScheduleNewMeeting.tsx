@@ -25,21 +25,41 @@ if (Platform.OS !== 'web') {
   WebView = require('react-native-webview').WebView;
 }
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+// ✅ Native date/time picker (web uses the browser's own picker)
+let DateTimePicker: any = null;
+if (Platform.OS !== 'web') {
+  DateTimePicker = require('@react-native-community/datetimepicker').default;
+}
 
-// ✅ Cross-platform alert function
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
+const pad = (n: number) => String(n).padStart(2, '0');
+const toYMD = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toHM = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const ymdToDate = (ymd: string) => (ymd ? new Date(`${ymd}T00:00:00`) : new Date());
+const hmToDate = (hm: string) => {
+  const d = new Date();
+  if (hm) {
+    const [h, m] = hm.split(':').map(Number);
+    d.setHours(h, m, 0, 0);
   }
+  return d;
 };
+
+const webInputStyle: any = {
+  backgroundColor: '#FFFFFF',
+  border: '1px solid #E0E0E0',
+  borderRadius: 10,
+  padding: '12px 14px',
+  fontSize: 15,
+  color: '#333',
+  width: '100%',
+  boxSizing: 'border-box',
+  fontFamily: 'inherit',
+  cursor: 'pointer',
+};
+
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
+
+
 
 interface Group {
   id: string;
@@ -93,8 +113,16 @@ export default function ScheduleNewMeetingScreen() {
   const [currentMeeting, setCurrentMeeting] = useState<Meeting | null>(null);
   const [showDateModal, setShowDateModal] = useState(false);
   const [showTimeModal, setShowTimeModal] = useState(false);
-  const [tempDate, setTempDate] = useState('');
-  const [tempTime, setTempTime] = useState('');
+  const [pickerValue, setPickerValue] = useState<Date>(new Date());
+
+  // Popup modal (replaces window.alert / Alert.alert)
+  const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) => setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
     const { width } = useWindowDimensions();
   const isDesktop = width >= 768;
 
@@ -131,8 +159,7 @@ export default function ScheduleNewMeetingScreen() {
         }
       } else {
         console.error('❌ User data missing in AsyncStorage');
-        showAlert('Error', 'User data not found. Please login again.');
-        router.replace('/login');
+        showAlert('Error', 'User data not found. Please login again.', () => router.replace('/login'));
       }
     } catch (error) {
       console.error('❌ Error loading user data:', error);
@@ -177,31 +204,44 @@ export default function ScheduleNewMeetingScreen() {
     }
   };
 
-  const handleOpenDatePicker = () => {
-    setTempDate(formData.meetingDate);
+    const handleOpenDatePicker = () => {
+    setPickerValue(ymdToDate(formData.meetingDate));
     setShowDateModal(true);
   };
 
   const handleOpenTimePicker = () => {
-    setTempTime(formData.meetingTime);
+    setPickerValue(hmToDate(formData.meetingTime));
     setShowTimeModal(true);
   };
 
-  const handleDateConfirm = () => {
-    setFormData(prev => ({ ...prev, meetingDate: tempDate }));
+  // Android: the picker is a dialog, so it saves as soon as the user taps OK
+  const onAndroidDateChange = (event: any, selected?: Date) => {
     setShowDateModal(false);
+    if (event.type === 'set' && selected) {
+      setFormData(prev => ({ ...prev, meetingDate: toYMD(selected) }));
+    }
   };
 
-  const handleTimeConfirm = () => {
-    setFormData(prev => ({ ...prev, meetingTime: tempTime }));
+  const onAndroidTimeChange = (event: any, selected?: Date) => {
+    setShowTimeModal(false);
+    if (event.type === 'set' && selected) {
+      setFormData(prev => ({ ...prev, meetingTime: toHM(selected) }));
+    }
+  };
+
+  // iOS: the picker sits in our modal, so it saves on Confirm
+  const handleIosConfirm = () => {
+    if (showDateModal) {
+      setFormData(prev => ({ ...prev, meetingDate: toYMD(pickerValue) }));
+    } else {
+      setFormData(prev => ({ ...prev, meetingTime: toHM(pickerValue) }));
+    }
+    setShowDateModal(false);
     setShowTimeModal(false);
   };
 
-  const handleDateCancel = () => {
+  const handleIosCancel = () => {
     setShowDateModal(false);
-  };
-
-  const handleTimeCancel = () => {
     setShowTimeModal(false);
   };
 
@@ -357,7 +397,7 @@ export default function ScheduleNewMeetingScreen() {
       `You can view and join this meeting from the Meetings screen.`,
       () => {
         // ✅ Navigate back to the meetings screen
-        router.back();
+        goBackSafe();
       }
     );
 
@@ -372,10 +412,7 @@ export default function ScheduleNewMeetingScreen() {
   }
 };
 
-  const getMinDate = () => {
-    const today = new Date();
-    return today.toISOString().split('T')[0];
-  };
+  const getMinDate = () => toYMD(new Date());
 
   const getAudienceOptions = () => {
     if (currentUser?.role === 'SuperAdmin') {
@@ -465,21 +502,44 @@ export default function ScheduleNewMeetingScreen() {
     return 'Create a new meeting';
   };
 
+  // Go back if there is history, otherwise go to the meetings screen for this role
+  const goBackSafe = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else if (currentUser?.role === 'SuperAdmin') {
+      router.replace('/(superadmin)/meeting-management');
+    } else {
+      router.replace('/(groupadmin)/meetings');
+    }
+  };
+
     return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={styles.logoNameWrapper}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <View style={styles.textLogoContainer}>
-            <Text style={styles.titleBlack}>MAN</Text>
-            <Text style={styles.titleRed}>POWER</Text>
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoNameWrapper}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <View style={styles.textLogoContainer}>
+              <Text style={styles.titleBlack}>MAN</Text>
+              <Text style={styles.titleRed}>POWER</Text>
+            </View>
           </View>
+          <TouchableOpacity onPress={goBackSafe} style={styles.backLink}>
+            <Text style={styles.backButton}>← Back</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backLink}>
-          <Text style={styles.backButton}>← Back</Text>
-        </TouchableOpacity>
-      </View>
+      )}
+
+      {/* Desktop: Back button stays, header bar hidden */}
+      {isDesktop && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 12 }}>
+          <TouchableOpacity onPress={goBackSafe} style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Text style={{ fontSize: 18, color: '#2E7D32', fontWeight: 'bold' }}>←</Text>
+            <Text style={{ marginLeft: 6, color: '#2E7D32', fontWeight: '600' }}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={[styles.formContainer, isDesktop && styles.formContainerDesktop]}>
@@ -527,32 +587,45 @@ export default function ScheduleNewMeetingScreen() {
             />
           </View>
 
-          {/* Date + Time side-by-side (or stacked on small phone) */}
+                    {/* Date + Time side-by-side (or stacked on small phone) */}
           <View style={isDesktop ? styles.row : undefined}>
             <View style={[styles.inputGroup, isDesktop && styles.halfWidth]}>
               <Text style={styles.label}>Date <Text style={styles.required}>*</Text></Text>
-              <TouchableOpacity
-                style={styles.dateTimeButton}
-                onPress={handleOpenDatePicker}
-                activeOpacity={0.7}
-              >
-                <Text style={formData.meetingDate ? styles.dateTimeText : styles.dateTimePlaceholder}>
-                  {formData.meetingDate || 'Select date'}
-                </Text>
-              </TouchableOpacity>
+              {Platform.OS === 'web' ? (
+                React.createElement('input', {
+                  type: 'date',
+                  value: formData.meetingDate,
+                  min: getMinDate(),
+                  onChange: (e: any) => setFormData(prev => ({ ...prev, meetingDate: e.target.value })),
+                  onClick: (e: any) => e.currentTarget.showPicker?.(),
+                  style: webInputStyle,
+                })
+              ) : (
+                <TouchableOpacity style={styles.dateTimeButton} onPress={handleOpenDatePicker} activeOpacity={0.7}>
+                  <Text style={formData.meetingDate ? styles.dateTimeText : styles.dateTimePlaceholder}>
+                    📅 {formData.meetingDate || 'Select date'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
 
             <View style={[styles.inputGroup, isDesktop && styles.halfWidth]}>
               <Text style={styles.label}>Time <Text style={styles.required}>*</Text></Text>
-              <TouchableOpacity
-                style={styles.dateTimeButton}
-                onPress={handleOpenTimePicker}
-                activeOpacity={0.7}
-              >
-                <Text style={formData.meetingTime ? styles.dateTimeText : styles.dateTimePlaceholder}>
-                  {formData.meetingTime || 'Select time'}
-                </Text>
-              </TouchableOpacity>
+              {Platform.OS === 'web' ? (
+                React.createElement('input', {
+                  type: 'time',
+                  value: formData.meetingTime,
+                  onChange: (e: any) => setFormData(prev => ({ ...prev, meetingTime: e.target.value })),
+                  onClick: (e: any) => e.currentTarget.showPicker?.(),
+                  style: webInputStyle,
+                })
+              ) : (
+                <TouchableOpacity style={styles.dateTimeButton} onPress={handleOpenTimePicker} activeOpacity={0.7}>
+                  <Text style={formData.meetingTime ? styles.dateTimeText : styles.dateTimePlaceholder}>
+                    🕐 {formData.meetingTime || 'Select time'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
 
@@ -658,7 +731,7 @@ export default function ScheduleNewMeetingScreen() {
           <View style={styles.buttonRow}>
             <TouchableOpacity
               style={[styles.cancelButton, loading && styles.buttonDisabled]}
-              onPress={() => router.back()}
+              onPress={goBackSafe}
               disabled={loading}
             >
               <Text style={styles.cancelButtonText}>Cancel</Text>
@@ -679,60 +752,64 @@ export default function ScheduleNewMeetingScreen() {
           </View>
         </View>
 
-        {/* Date Modal */}
-        <Modal visible={showDateModal} transparent animationType="fade">
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContent}>
-              <Text style={styles.modalTitle}>Select Date</Text>
-              <TextInput
-                style={styles.modalInput}
-                placeholder="YYYY-MM-DD"
-                placeholderTextColor="#999"
-                value={tempDate}
-                onChangeText={setTempDate}
-                autoFocus
-              />
-              <Text style={styles.modalHint}>Format: 2026-11-15</Text>
-              <View style={styles.modalButtons}>
-                <Pressable style={styles.modalCancelButton} onPress={handleDateCancel}>
-                  <Text style={styles.modalCancelText}>Cancel</Text>
-                </Pressable>
-                <Pressable style={styles.modalConfirmButton} onPress={handleDateConfirm}>
-                  <Text style={styles.modalConfirmText}>Confirm</Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        </Modal>
+        {/* Android: native calendar / clock dialogs */}
+        {Platform.OS === 'android' && DateTimePicker && showDateModal && (
+          <DateTimePicker
+            value={pickerValue}
+            mode="date"
+            minimumDate={new Date()}
+            onChange={onAndroidDateChange}
+          />
+        )}
+        {Platform.OS === 'android' && DateTimePicker && showTimeModal && (
+          <DateTimePicker
+            value={pickerValue}
+            mode="time"
+            is24Hour
+            onChange={onAndroidTimeChange}
+          />
+        )}
 
-        {/* Time Modal */}
-        <Modal visible={showTimeModal} transparent animationType="fade">
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContent}>
-              <Text style={styles.modalTitle}>Select Time</Text>
-              <TextInput
-                style={styles.modalInput}
-                placeholder="HH:MM (24-hour)"
-                placeholderTextColor="#999"
-                value={tempTime}
-                onChangeText={setTempTime}
-                autoFocus
-              />
-              <Text style={styles.modalHint}>Format: 14:30</Text>
-              <View style={styles.modalButtons}>
-                <Pressable style={styles.modalCancelButton} onPress={handleTimeCancel}>
-                  <Text style={styles.modalCancelText}>Cancel</Text>
-                </Pressable>
-                <Pressable style={styles.modalConfirmButton} onPress={handleTimeConfirm}>
-                  <Text style={styles.modalConfirmText}>Confirm</Text>
-                </Pressable>
+        {/* iOS: calendar / clock inside a modal with Confirm */}
+        {Platform.OS === 'ios' && DateTimePicker && (
+          <Modal visible={showDateModal || showTimeModal} transparent animationType="fade">
+            <View style={styles.modalOverlay}>
+              <View style={styles.modalContent}>
+                <Text style={styles.modalTitle}>{showDateModal ? 'Select Date' : 'Select Time'}</Text>
+                <DateTimePicker
+                  value={pickerValue}
+                  mode={showDateModal ? 'date' : 'time'}
+                  display={showDateModal ? 'inline' : 'spinner'}
+                  minimumDate={showDateModal ? new Date() : undefined}
+                  onChange={(_: any, d?: Date) => d && setPickerValue(d)}
+                />
+                <View style={[styles.modalButtons, { marginTop: 12 }]}>
+                  <TouchableOpacity style={styles.modalCancelButton} onPress={handleIosCancel}>
+                    <Text style={styles.modalCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.modalConfirmButton} onPress={handleIosConfirm}>
+                    <Text style={styles.modalConfirmText}>Confirm</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
-          </View>
-        </Modal>
+          </Modal>
+        )}
       </ScrollView>
 
       {renderWebViewMeeting()}
+
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtnFull} onPress={closePopup}>
+              <Text style={styles.popupBtnText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -972,4 +1049,10 @@ const styles = StyleSheet.create({
   errorMessage: { fontSize: 13, color: '#666', textAlign: 'center', marginBottom: 20 },
   retryButton: { backgroundColor: '#2E7D32', paddingHorizontal: 24, paddingVertical: 10, borderRadius: 8 },
   retryButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+    popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 14, color: '#333', textAlign: 'center', marginBottom: 16, lineHeight: 20 },
+  popupBtnFull: { backgroundColor: '#2E7D32', paddingVertical: 11, borderRadius: 8, alignItems: 'center' },
+  popupBtnText: { color: '#FFF', fontWeight: 'bold', fontSize: 14 },
 });

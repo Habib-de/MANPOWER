@@ -4,10 +4,18 @@ package com.manpower.controller;
 import com.manpower.entity.Loan;
 import com.manpower.service.LoanService;
 import com.manpower.service.LoanDecisionLogService;
+import com.manpower.enums.LoanStatuses;
+import com.manpower.repository.LoanReviewRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import java.util.stream.Collectors;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -16,7 +24,7 @@ import java.util.UUID;
 import java.util.Map;
 import java.util.HashMap;
 
-@CrossOrigin(origins = {"http://localhost:8081", "http://192.168.0.102:8081"})
+
 @RestController
 @RequestMapping("/api/loans")
 public class LoanController {
@@ -26,6 +34,9 @@ public class LoanController {
 
     @Autowired
     private LoanDecisionLogService loanDecisionLogService;
+
+    @Autowired
+    private LoanReviewRepository loanReviewRepository;
 
     // ============ EXISTING ENDPOINTS (Keep all your current functionality) ============
 
@@ -38,10 +49,29 @@ public class LoanController {
         return loanService.saveLoan(loan);
     }
 
-    @Operation(summary = "Get all loans")
+    @Operation(summary = "Get all loans (admins only)")
+    @PreAuthorize("hasAnyRole('GroupAdmin','SuperAdmin')")
     @GetMapping
     public List<Loan> getAll() {
         return loanService.getAllLoans();
+    }
+
+    @Operation(summary = "Get the logged-in member's own loans")
+    @GetMapping("/me")
+    public List<Loan> getMyLoans(Authentication auth) {
+        return loanService.getAllLoans().stream()
+                .filter(l -> l.getMember() != null
+                        && auth.getName().equals(l.getMember().getId().toString()))
+                .collect(Collectors.toList());
+    }
+
+        @Operation(summary = "Loans where the logged-in member is the guarantor")
+    @GetMapping("/guaranteeing/me")
+    public List<Loan> getLoansIGuarantee(Authentication auth) {
+        return loanService.getAllLoans().stream()
+                .filter(l -> l.getGuarantor() != null
+                        && auth.getName().equals(l.getGuarantor().getId().toString()))
+                .collect(Collectors.toList());
     }
 
     @Operation(summary = "Get loan by ID")
@@ -53,13 +83,27 @@ public class LoanController {
     @Operation(summary = "Update a loan")
     @PutMapping("/{id}")
     public Loan update(@PathVariable String id, @RequestBody Loan loan) {
+        Loan existing = loanService.getLoanById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Loan not found: " + id));
+        // AI-assessed loans move through the workflow (guarantor, admin review, payments), not through generic edits.
+        if (Boolean.TRUE.equals(existing.getIsMlApproved())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "AI-assessed loans cannot be edited this way.");
+        }
         loan.setId(id);
+        loan.setStatus(existing.getStatus()); // a generic update can never change the status
         return loanService.saveLoan(loan);
     }
 
     @Operation(summary = "Delete a loan")
     @DeleteMapping("/{id}")
     public void delete(@PathVariable String id) {
+        Optional<Loan> existing = loanService.getLoanById(id);
+        if (existing.isPresent()
+                && (LoanStatuses.PENDING_ADMIN_REVIEW.equals(existing.get().getStatus())
+                    || loanReviewRepository.findByLoanId(id).isPresent())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This loan is under review or has an audit record and cannot be deleted.");
+        }
         loanService.deleteLoan(id);
     }
 
@@ -280,12 +324,9 @@ public class LoanController {
 
     @Operation(summary = "Accept guarantee for a loan")
     @PostMapping("/{loanId}/accept-guarantee")
-    public ResponseEntity<?> acceptGuarantee(@PathVariable String loanId, @RequestBody Map<String, String> request) {
+    public ResponseEntity<?> acceptGuarantee(@PathVariable String loanId, Authentication auth) {
         try {
-            String guarantorId = request.get("guarantorId");
-            if (guarantorId == null || guarantorId.trim().isEmpty()) {
-                return ResponseEntity.badRequest().body(createErrorResponse("guarantorId is required"));
-            }
+            String guarantorId = auth.getName();
             
             Loan updatedLoan = loanService.acceptGuarantee(loanId, guarantorId);
             Map<String, Object> response = new HashMap<>();

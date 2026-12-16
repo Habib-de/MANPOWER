@@ -10,6 +10,7 @@ import {
   Alert,
   Modal,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -19,7 +20,7 @@ import * as Sharing from 'expo-sharing';
 import * as Print from 'expo-print';
 import { Platform } from 'react-native';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 interface User {
   email: string;
@@ -30,6 +31,8 @@ interface User {
 }
 
 export default function ContributionReportScreen() {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;  
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [exportModalVisible, setExportModalVisible] = useState(false);
@@ -336,35 +339,37 @@ export default function ContributionReportScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={styles.logoNameWrapper}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <View style={styles.textLogoContainer}>
-            <Text style={styles.titleBlack}>MAN</Text>
-            <Text style={styles.titleRed}>POWER</Text>
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoNameWrapper}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <View style={styles.textLogoContainer}>
+              <Text style={styles.titleBlack}>MAN</Text>
+              <Text style={styles.titleRed}>POWER</Text>
+            </View>
+          </View>
+          <View style={styles.headerRight}>
+            <Text style={styles.userInfo}>
+              {currentUser.firstName} {currentUser.lastName} ({currentUser.role})
+            </Text>
+            <TouchableOpacity onPress={() => {
+              if (currentUser.role === 'SuperAdmin') {
+                router.push('/(superadmin)/dashboard');
+              } else if (currentUser.role === 'GroupAdmin') {
+                router.push('/(groupadmin)/dashboard');
+              } else {
+                router.push('/(member)/dashboard');
+              }
+            }}>
+              <Text style={styles.homeLink}>🏠 Home</Text>
+            </TouchableOpacity>
           </View>
         </View>
-        <View style={styles.headerRight}>
-          <Text style={styles.userInfo}>
-            {currentUser.firstName} {currentUser.lastName} ({currentUser.role})
-          </Text>
-          <TouchableOpacity onPress={() => {
-            if (currentUser.role === 'SuperAdmin') {
-              router.push('/(superadmin)/dashboard');
-            } else if (currentUser.role === 'GroupAdmin') {
-              router.push('/(groupadmin)/dashboard');
-            } else {
-              router.push('/(member)/dashboard');
-            }
-          }}>
-            <Text style={styles.homeLink}>🏠 Home</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      )}
 
       <ScrollView style={styles.container}>
-        <Text style={styles.title}>📊 Contribution Report</Text>
+        {/* <Text style={styles.title}>📊 Contribution Report</Text> */}
         <Text style={styles.subtitle}>
           {currentUser.role === 'GroupAdmin' 
             ? `View all contribution records for your group. Export data to CSV or PDF for offline analysis.`

@@ -14,7 +14,7 @@ import { router } from 'expo-router';
 import MemberBottomNav from '../../components/MemberBottomNav';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const BASE_URL = 'http://192.168.0.102:8080/api'; // 👈 Base URL here
+import { API_BASE_URL as BASE_URL } from '../../../utils/config'; // 👈 Base URL here
 
 type Meeting = {
   id: string;

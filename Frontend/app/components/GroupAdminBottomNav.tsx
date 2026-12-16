@@ -40,7 +40,7 @@ const mobileNavItems: { key: NavKey; label: string; icon: IconName; activeIcon: 
   { key: 'record-expenses', label: 'Expenses', icon: 'receipt-outline', activeIcon: 'receipt', route: '/(groupadmin)/record-expenses' },
   { key: 'manage-groups', label: 'Groups', icon: 'settings-outline', activeIcon: 'settings', route: '/(groupadmin)/manage-groups' },
   { key: 'group-contributions', label: 'Contributions', icon: 'cash-outline', activeIcon: 'cash', route: '/(groupadmin)/group-contributions' },
-  { key: 'loan-management', label: 'Loans', icon: 'document-text-outline', activeIcon: 'document-text', route: '/(groupadmin)/loan-management' },
+  { key: 'loan-management', label: 'Loans', icon: 'card-outline', activeIcon: 'card', route: '/(groupadmin)/loan-management' },
 ];
 
 // --- DESKTOP SIDEBAR GROUPS ---
@@ -145,8 +145,28 @@ export function GroupAdminDesktopNav({ current, isDarkMode = false }: Props) {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 768;
 
-    // State — initialized from module cache so it survives remounts
-  const [openSections, setOpenSectionsState] = useState<Record<string, boolean>>(cachedOpenSections);
+  // Which section holds the current page?
+  const activeSectionTitle =
+    sidebarSections.find((s) => s.items.some((i) => i.key === current))?.title;
+
+  // State — initialized from module cache so it survives remounts,
+  // and auto-open the section that contains the current page.
+  const [openSections, setOpenSectionsState] = useState<Record<string, boolean>>(() => ({
+    ...cachedOpenSections,
+    ...(activeSectionTitle ? { [activeSectionTitle]: true } : {}),
+  }));
+
+  // When the current page changes, make sure its section is open
+  React.useEffect(() => {
+    if (!activeSectionTitle) return;
+    setOpenSectionsState((prev) =>
+      prev[activeSectionTitle] ? prev : { ...prev, [activeSectionTitle]: true }
+    );
+    cachedOpenSections = {
+      ...cachedOpenSections,
+      [activeSectionTitle]: true,
+    };
+  }, [activeSectionTitle]);
 
   const setOpenSections = (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
     setOpenSectionsState((prev) => {
@@ -179,14 +199,14 @@ export function GroupAdminDesktopNav({ current, isDarkMode = false }: Props) {
                 activeOpacity={0.7}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Ionicons name={section.icon as any} size={18} color={isDarkMode ? '#B0B0B0' : '#666'} />
+                  <Ionicons name={section.icon as any} size={15} color={isDarkMode ? '#B0B0B0' : '#666'} />
                   <Text style={[styles.sidebarSectionTitle, isDarkMode && { color: '#B0B0B0' }]}>
                     {section.title}
                   </Text>
                 </View>
                 <Ionicons 
                   name={isOpen ? 'chevron-up' : 'chevron-down'} 
-                  size={16} 
+                  size={14} 
                   color={isDarkMode ? '#B0B0B0' : '#888'} 
                 />
               </TouchableOpacity>
@@ -209,7 +229,7 @@ export function GroupAdminDesktopNav({ current, isDarkMode = false }: Props) {
                       >
                         <Ionicons 
                           name={item.icon as any} 
-                          size={20} 
+                          size={18} 
                           color={isActive ? '#1565C0' : (isDarkMode ? '#90CAF9' : '#555')} 
                         />
                         <Text 
@@ -288,13 +308,13 @@ const styles = StyleSheet.create({
   },
 
   // --- DESKTOP SIDEBAR STYLES ---
-  sidebarContainer: {
-    width: 260,
+    sidebarContainer: {
+    width: 240,
     backgroundColor: '#FFFFFF',
     borderRightWidth: 1,
     borderRightColor: '#E0E0E0',
-    paddingVertical: 16,
-    paddingHorizontal: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
     height: '100%',
   },
   sidebarDark: {
@@ -310,23 +330,23 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   sidebarSection: {
-    marginBottom: 12,
+    marginBottom: 8,
   },
   sidebarSectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 7,
     paddingHorizontal: 8,
   },
   sidebarSectionTitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: '#444',
     marginLeft: 8,
   },
   sidebarItemsContainer: {
-    marginTop: 4,
+    marginTop: 3,
     marginLeft: 8,
     borderLeftWidth: 2,
     borderLeftColor: '#F0F0F0',
@@ -334,7 +354,7 @@ const styles = StyleSheet.create({
   sidebarItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
     marginBottom: 2,
@@ -346,7 +366,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(144, 202, 249, 0.1)',
   },
   sidebarItemText: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: '#555',
     marginLeft: 12,
     fontWeight: '500',

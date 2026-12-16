@@ -19,9 +19,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { AuthContext } from '../../../app/_layout';
 import GroupAdminBottomNav, { GroupAdminDesktopNav } from '../../components/GroupAdminBottomNav';
+import DashboardCharts from '../../components/DashboardCharts';
 import { Ionicons } from '@expo/vector-icons';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 // const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 interface Member {
@@ -169,6 +170,7 @@ export default function GroupDashboardScreen() {
   const [investmentsCount, setInvestmentsCount] = useState(0);
   const [recentCompletedContributions, setRecentCompletedContributions] = useState<Contribution[]>([]);
   const [pendingContributionsList, setPendingContributionsList] = useState<Contribution[]>([]);
+  const [monthlyData, setMonthlyData] = useState<{ label: string; value: number }[]>([]);
 
 const { width: windowWidth } = useWindowDimensions();
 const isDesktop = windowWidth >= 768;
@@ -280,6 +282,7 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
       let overdueContributions = 0;
       const completedContributions: Contribution[] = [];
       const pendingList: Contribution[] = [];
+      const monthlyMap: Record<string, number> = {};
 
       for (const group of data) {
         try {
@@ -292,6 +295,12 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
             
             const groupCompletedTotal = completed.reduce((sum, c) => sum + c.amount, 0);
             totalCompletedContributions += groupCompletedTotal;
+            completed.forEach(c => {
+  const d = new Date(c.paymentDate || c.transactionDate);
+  if (isNaN(d.getTime())) return;
+  const key = `${d.getFullYear()}-${d.getMonth()}`;
+  monthlyMap[key] = (monthlyMap[key] || 0) + c.amount;
+});
             
             const groupPendingTotal = pending.reduce((sum, c) => sum + (c.amount + (c.penaltyApplied || 0)), 0);
             totalPendingAmount += groupPendingTotal;
@@ -330,6 +339,16 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
       setTotalContributions(totalCompletedContributions);
       setPendingContributionsTotal(totalPendingAmount);
       setOverdueCount(overdueContributions);
+      const nowDate = new Date();
+const months: { label: string; value: number }[] = [];
+for (let i = 5; i >= 0; i--) {
+  const d = new Date(nowDate.getFullYear(), nowDate.getMonth() - i, 1);
+  months.push({
+    label: d.toLocaleDateString('en-US', { month: 'short' }),
+    value: monthlyMap[`${d.getFullYear()}-${d.getMonth()}`] || 0,
+  });
+}
+setMonthlyData(months);
       
       const sortedCompleted = completedContributions
         .sort((a, b) => new Date(b.transactionDate).getTime() - new Date(a.transactionDate).getTime())
@@ -410,45 +429,47 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
     return (
   <SafeAreaView style={[styles.safeArea, isDarkMode && styles.darkSafeArea]}>
     
-    {/* 🔝 HEADER — Full width on top */}
-    <View style={[styles.headerContainer, isDarkMode && styles.darkHeaderContainer]}>
-      <View style={styles.logoContainer}>
-        <Image
-          source={require('../../../assets/images/logo.png')}
-          style={styles.logo}
-        />
-        <View style={styles.appTitleContainer}>
-          <Text style={[styles.titleBlack, isDarkMode && styles.darkTitleBlack]}>MAN</Text>
-          <Text style={styles.titleGreen}>POWER</Text>
+          {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={[styles.headerContainer, isDarkMode && styles.darkHeaderContainer]}>
+          <View style={styles.logoContainer}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={styles.logo}
+            />
+            <View style={styles.appTitleContainer}>
+              <Text style={[styles.titleBlack, isDarkMode && styles.darkTitleBlack]}>MAN</Text>
+              <Text style={styles.titleGreen}>POWER</Text>
+            </View>
+          </View>
+
+          <View style={styles.headerIconsContainer}>
+            <TouchableOpacity style={styles.headerIconButton} onPress={handleSwitchToMemberView}>
+              <Ionicons name="people" size={24} color={isDarkMode ? "#81C784" : "#4CAF50"} />
+              <Text style={[styles.headerIconText, isDarkMode && styles.darkHeaderIconText]}>
+                Member View
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.headerIconButton} onPress={() => router.push('/(groupadmin)/group-admin-profile')}>
+              <Ionicons name="person" size={24} color={isDarkMode ? "#90CAF9" : "#2196F3"} />
+              <Text style={[styles.headerIconText, isDarkMode && styles.darkHeaderIconText]}>Profile</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.headerIconButton} onPress={handleLogout}>
+              <Ionicons name="log-out" size={24} color="#F44336" />
+              <Text style={[styles.headerIconText, styles.logoutText]}>Logout</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-      </View>
-
-      <View style={styles.headerIconsContainer}>
-        <TouchableOpacity style={styles.headerIconButton} onPress={handleSwitchToMemberView}>
-          <Ionicons name="people" size={24} color={isDarkMode ? "#81C784" : "#4CAF50"} />
-          <Text style={[styles.headerIconText, isDarkMode && styles.darkHeaderIconText]}>
-            Member View
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.headerIconButton} onPress={() => router.push('/(groupadmin)/group-admin-profile')}>
-          <Ionicons name="person" size={24} color={isDarkMode ? "#90CAF9" : "#2196F3"} />
-          <Text style={[styles.headerIconText, isDarkMode && styles.darkHeaderIconText]}>Profile</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.headerIconButton} onPress={handleLogout}>
-          <Ionicons name="log-out" size={24} color="#F44336" />
-          <Text style={[styles.headerIconText, styles.logoutText]}>Logout</Text>
-        </TouchableOpacity>
-      </View>
-    </View>
+      )}
 
     {/* 🔻 BODY — Sidebar + Content */}
     <View style={{ flex: 1, flexDirection: isDesktop ? 'row' : 'column' }}>
       
-      {isDesktop && (
+      {/* {isDesktop && (
         <GroupAdminDesktopNav current="home" isDarkMode={isDarkMode} />
-      )}
+      )} */}
 
       <View style={{ flex: 1 }}>
         <ScrollView
@@ -464,9 +485,42 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.mainContent}>
-            {/* 👇 KEEP ALL YOUR EXISTING DASHBOARD CONTENT HERE 👇 */}
+            {isDesktop ? (
+              <DashboardCharts
+                isDarkMode={isDarkMode}
+                adminName={groupAdminName}
+                totalContributions={totalContributions}
+                pendingTotal={pendingContributionsTotal}
+                overdueCount={overdueCount}
+                totalMembers={totalMembers}
+                inactiveMembers={inactiveMembersCount}
+                totalGroups={groups.length}
+                activeGroups={activeGroupsCount}
+                investments={investmentsCount}
+                monthly={monthlyData}
+                recent={recentCompletedContributions.map(c => ({
+                  name: `${c.member?.firstName ?? ''} ${c.member?.lastName ?? ''}`.trim(),
+                  group: c.group?.groupName ?? '',
+                  amount: c.amount,
+                  date: formatDate(c.transactionDate),
+                }))}
+                pending={pendingContributionsList.map(c => ({
+                  name: `${c.member?.firstName ?? ''} ${c.member?.lastName ?? ''}`.trim(),
+                  due: formatDate(c.dueDate || c.transactionDate),
+                  amount: c.amount + (c.penaltyApplied || 0),
+                  hasPenalty: (c.penaltyApplied || 0) > 0,
+                }))}
+                groups={groups.slice(0, 5).map(g => ({
+                  name: g.groupName,
+                  members: g.members?.length || 0,
+                  active: g.status?.toLowerCase() === 'active',
+                }))}
+                quickActions={quickActions}
+                onNavigate={(route) => router.push(route as any)}
+              />
+            ) : (
+            <>
 
-      
           <View style={styles.welcomeSection}>
             <Text style={[styles.welcomeText, isDarkMode && styles.darkWelcomeText]}>
               Welcome back, {groupAdminName}!
@@ -554,7 +608,7 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
             <View style={[styles.sectionContainer, isDarkMode && styles.darkSectionContainer]}>
               <View style={styles.sectionHeader}>
                 <Text style={[styles.sectionTitle, isDarkMode && styles.darkSectionTitle]}>
-                  ✅ Recent Completed Contributions
+                  Recent Completed Contributions
                 </Text>
                 <TouchableOpacity onPress={() => router.push('/(groupadmin)/group-contributions')}>
                   <Text style={styles.link}>View All</Text>
@@ -667,6 +721,8 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
               Infinite Possibilities
             </Text>
           </View>
+            </>
+            )}
           </View>
         </ScrollView>
       </View>
@@ -728,7 +784,7 @@ const renderCardRow = (cards: React.ReactNode[], cardWidth: number) =>
         </View>
       </Modal>
 
-      <GroupAdminBottomNav current="home" />
+      {!isDesktop && <GroupAdminBottomNav current="home" />}
     </SafeAreaView>
   );
 }

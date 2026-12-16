@@ -10,6 +10,7 @@ import {
   ScrollView,
   Image,
   TouchableOpacity,
+  useWindowDimensions, 
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
@@ -17,6 +18,8 @@ import GroupAdminBottomNav from '../../components/GroupAdminBottomNav'; // ✅ Y
 
 function CreateGroupScreen(): React.JSX.Element {
   const router = useRouter();
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;            
 
   const [groupName, setGroupName] = useState('');
   const [description, setDescription] = useState('');
@@ -69,22 +72,24 @@ function CreateGroupScreen(): React.JSX.Element {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* 🔝 Top Header with Logo, MANPOWER, Return */}
-      <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <Image
-            source={require('../../../assets/images/logo.png')}
-            style={styles.logo}
-          />
-          <View style={styles.titleContainer}>
-            <Text style={styles.titleBlack}>MAN</Text>
-            <Text style={styles.titleGreen}>POWER</Text>
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={styles.logoContainer}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={styles.logo}
+            />
+            <View style={styles.titleContainer}>
+              <Text style={styles.titleBlack}>MAN</Text>
+              <Text style={styles.titleGreen}>POWER</Text>
+            </View>
           </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.returnText}>← Home</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.returnText}>← Home</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       {/* 📝 Main Form Content */}
       <ScrollView contentContainerStyle={styles.container}>

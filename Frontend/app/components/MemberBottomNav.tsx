@@ -147,7 +147,26 @@ export function MemberDesktopNav({ current, isDarkMode = false }: Props) {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 768;
 
-    const [openSections, setOpenSectionsState] = useState<Record<string, boolean>>(cachedOpenSections);
+  // Which section holds the current page?
+  const activeSectionTitle =
+    sidebarSections.find((s) => s.items.some((i) => i.key === current))?.title;
+
+  const [openSections, setOpenSectionsState] = useState<Record<string, boolean>>(() => ({
+    ...cachedOpenSections,
+    ...(activeSectionTitle ? { [activeSectionTitle]: true } : {}),
+  }));
+
+  // When the current page changes, make sure its section is open
+  React.useEffect(() => {
+    if (!activeSectionTitle) return;
+    setOpenSectionsState((prev) =>
+      prev[activeSectionTitle] ? prev : { ...prev, [activeSectionTitle]: true }
+    );
+    cachedOpenSections = {
+      ...cachedOpenSections,
+      [activeSectionTitle]: true,
+    };
+  }, [activeSectionTitle]);
 
   const setOpenSections = (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
     setOpenSectionsState((prev) => {
@@ -180,7 +199,7 @@ export function MemberDesktopNav({ current, isDarkMode = false }: Props) {
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <Ionicons
                     name={section.icon as any}
-                    size={18}
+                    size={16}
                     color={isDarkMode ? '#B0B0B0' : '#666'}
                   />
                   <Text
@@ -194,7 +213,7 @@ export function MemberDesktopNav({ current, isDarkMode = false }: Props) {
                 </View>
                 <Ionicons
                   name={isOpen ? 'chevron-up' : 'chevron-down'}
-                  size={16}
+                  size={14}
                   color={isDarkMode ? '#B0B0B0' : '#888'}
                 />
               </TouchableOpacity>
@@ -216,7 +235,7 @@ export function MemberDesktopNav({ current, isDarkMode = false }: Props) {
                       >
                         <Ionicons
                           name={item.icon as any}
-                          size={20}
+                          size={18}
                           color={
                             isActive
                               ? '#2E7D32'
@@ -302,12 +321,12 @@ const styles = StyleSheet.create({
 
   // --- DESKTOP SIDEBAR STYLES ---
   sidebarContainer: {
-    width: 260,
+    width: 240,
     backgroundColor: '#FFFFFF',
     borderRightWidth: 1,
     borderRightColor: '#E0E0E0',
-    paddingVertical: 16,
-    paddingHorizontal: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
     height: '100%',
   },
   sidebarDark: {
@@ -344,23 +363,23 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   sidebarSection: {
-    marginBottom: 12,
+    marginBottom: 8,
   },
   sidebarSectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 7,
     paddingHorizontal: 8,
   },
   sidebarSectionTitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: '#444',
     marginLeft: 8,
   },
   sidebarItemsContainer: {
-    marginTop: 4,
+    marginTop: 3,
     marginLeft: 8,
     borderLeftWidth: 2,
     borderLeftColor: '#F0F0F0',
@@ -368,7 +387,7 @@ const styles = StyleSheet.create({
   sidebarItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
     marginBottom: 2,
@@ -380,7 +399,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(129, 199, 132, 0.1)',
   },
   sidebarItemText: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: '#555',
     marginLeft: 12,
     fontWeight: '500',

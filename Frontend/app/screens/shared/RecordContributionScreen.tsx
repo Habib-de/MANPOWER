@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   Platform,
   Modal,
+  useWindowDimensions, 
 } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
 import { useRouter } from 'expo-router';
@@ -18,20 +19,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+
 
 type Group = {
   id: string;
@@ -64,6 +54,8 @@ const getTotalDueAmount = (contribution: PendingContribution): number => {
 
 export default function RecordContributionScreen(): React.JSX.Element {
   const router = useRouter();
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;      
 
   const [groupId, setGroupId] = useState('');
   const [adminId, setAdminId] = useState('');
@@ -81,6 +73,21 @@ export default function RecordContributionScreen(): React.JSX.Element {
   const [paymentDate, setPaymentDate] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('M-Pesa');
   const [description, setDescription] = useState('');
+    const [searchQuery, setSearchQuery] = useState('');
+  const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+
+  const showAlert = (title: string, message: string, onOk?: () => void) =>
+    setPopup({ title, message, onOk });
+
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
+
+  const filteredPending = pendingContributions.filter((c) =>
+    c.memberName.toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
   const getTodayDate = () => {
     const today = new Date();
@@ -279,17 +286,20 @@ export default function RecordContributionScreen(): React.JSX.Element {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.headerContainer}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.backToHome}>← Home</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.backToHome}>← Home</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       <ScrollView 
         contentContainerStyle={styles.scrollContainer}
@@ -298,31 +308,48 @@ export default function RecordContributionScreen(): React.JSX.Element {
         <View style={styles.container}>
           <Text style={styles.title}>Record Member Contributions</Text>
           
-          {groupData && (
-            <View style={styles.groupSettingsCard}>
-              <Text style={styles.groupSettingsTitle}>📋 Group Contribution Rules</Text>
-              <View style={styles.groupSettingsRow}>
-                <Text style={styles.groupSettingsLabel}>Expected Amount:</Text>
-                <Text style={styles.groupSettingsValue}>KES {groupData.expectedContributionAmount || 'Not set'}</Text>
-              </View>
-              <View style={styles.groupSettingsRow}>
-                <Text style={styles.groupSettingsLabel}>Frequency:</Text>
-                <Text style={styles.groupSettingsValue}>{groupData.contributionFrequency || 'Not set'}</Text>
-              </View>
-              {groupData.enablePenalty && (
-                <View style={styles.groupSettingsRow}>
-                  <Text style={styles.groupSettingsLabel}>Late Penalty:</Text>
-                  <Text style={styles.groupSettingsValue}>KES {groupData.penaltyAmount || 0} (after {groupData.gracePeriodDays || 3} days)</Text>
+                    {groupData && (
+            <View style={styles.rulesCard}>
+              <Text style={styles.rulesTitle}>📋 Group Contribution Rules</Text>
+              <View style={[styles.rulesRow, isDesktop && styles.rulesRowDesktop]}>
+                <View style={[styles.ruleItem, isDesktop && styles.ruleItemDesktop]}>
+                  <Text style={styles.ruleLabel}>Expected</Text>
+                  <Text style={styles.ruleValue}>
+                    KES {groupData.expectedContributionAmount?.toLocaleString() || 'Not set'}
+                  </Text>
                 </View>
-              )}
+                <View style={[styles.ruleItem, isDesktop && styles.ruleItemDesktop]}>
+                  <Text style={styles.ruleLabel}>Frequency</Text>
+                  <Text style={styles.ruleValue}>{groupData.contributionFrequency || 'Not set'}</Text>
+                </View>
+                {groupData.enablePenalty && (
+                  <View style={[styles.ruleItem, isDesktop && styles.ruleItemDesktop]}>
+                    <Text style={styles.ruleLabel}>Late penalty</Text>
+                    <Text style={styles.ruleValue}>
+                      KES {groupData.penaltyAmount || 0} after {groupData.gracePeriodDays || 3} days
+                    </Text>
+                  </View>
+                )}
+              </View>
             </View>
           )}
 
-          <Text style={styles.subtitle}>
-            {pendingContributions.length > 0 
-              ? `📝 Pending Contributions (${pendingContributions.length})` 
-              : '✅ No pending contributions! All members are up to date.'}
-          </Text>
+          <View style={styles.listHeaderRow}>
+            <Text style={styles.subtitleInline} numberOfLines={2}>
+              {pendingContributions.length > 0
+                ? `📝 Pending Contributions (${pendingContributions.length})`
+                : '✅ No pending contributions! All members are up to date.'}
+            </Text>
+            {pendingContributions.length > 0 && (
+              <TextInput
+                style={[styles.searchInput, { width: isDesktop ? 260 : 150 }]}
+                placeholder="🔍 Search member"
+                placeholderTextColor="#999"
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+              />
+            )}
+          </View>
 
           {loading ? (
             <ActivityIndicator size="large" color="#2E7D32" />
@@ -332,7 +359,9 @@ export default function RecordContributionScreen(): React.JSX.Element {
               <Text style={styles.emptySubtext}>No pending contributions to record.</Text>
             </View>
           ) : (
-            pendingContributions.map((contribution) => {
+            filteredPending.length === 0 ? (
+              <Text style={styles.emptySubtext}>No member matches "{searchQuery}".</Text>
+            ) : filteredPending.map((contribution) => {
               const dueStatus = getDueStatus(contribution.dueDate);
               const totalDue = getTotalDueAmount(contribution);
               const hasPenalty = contribution.penaltyApplied > 0;
@@ -508,10 +537,21 @@ export default function RecordContributionScreen(): React.JSX.Element {
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
                 <>
-                  <Text style={styles.modalFabIcon}>💰</Text>
+                  <Text style={styles.modalFabIcon}></Text>
                   <Text style={styles.modalFabText}>Record Payment</Text>
                 </>
               )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+            <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtn} onPress={closePopup}>
+              <Text style={styles.popupOkText}>OK</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -861,4 +901,23 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 16,
   },
+    rulesCard: { backgroundColor: '#E8F4FD', borderRadius: 10, paddingVertical: 8, paddingHorizontal: 12, marginBottom: 12, borderLeftWidth: 4, borderLeftColor: '#2196F3' },
+  rulesTitle: { fontSize: 12, fontWeight: 'bold', color: '#1565C0', marginBottom: 4 },
+  rulesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 16 },
+  ruleItem: { minWidth: 90 },
+  rulesRowDesktop: { flexWrap: 'nowrap', gap: 0 },
+  ruleItemDesktop: { flex: 1 },
+  ruleLabel: { fontSize: 10, color: '#666' },
+  ruleValue: { fontSize: 12, fontWeight: '700', color: '#222' },
+
+  listHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 },
+  subtitleInline: { flex: 1, fontSize: 14, color: '#444', fontWeight: '600' },
+  searchInput: { backgroundColor: '#FFFFFF', borderRadius: 8, borderWidth: 1, borderColor: '#CCC', paddingHorizontal: 10, paddingVertical: 6, fontSize: 13 },
+
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupBtn: { backgroundColor: '#1976D2', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
 });

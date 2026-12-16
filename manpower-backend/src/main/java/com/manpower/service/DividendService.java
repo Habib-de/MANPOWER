@@ -76,6 +76,63 @@ public class DividendService {
         return saved;
     }
 
+        private DividendDeclaration getDeclarationForGroup(String declarationId, String groupId) {
+        DividendDeclaration declaration = declarationRepository.findById(declarationId)
+                .orElseThrow(() -> new EntityNotFoundException("Declaration not found"));
+
+        if (groupId == null || declaration.getGroup() == null
+                || !declaration.getGroup().getId().equals(groupId)) {
+            throw new IllegalStateException("This declaration does not belong to your group");
+        }
+        return declaration;
+    }
+
+    @Transactional
+    public DividendDeclaration updateDeclaration(String declarationId, String groupId,
+                                                 String financialYear, BigDecimal percentageRate) {
+        DividendDeclaration declaration = getDeclarationForGroup(declarationId, groupId);
+
+        if (!"DRAFT".equals(declaration.getStatus())) {
+            throw new IllegalStateException("Only DRAFT declarations can be edited");
+        }
+
+        // approve parses the year as a number, so reject anything else now
+        try {
+            Integer.parseInt(financialYear);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Financial year must be a number, e.g. 2024");
+        }
+
+        if (percentageRate == null
+                || percentageRate.compareTo(BigDecimal.ZERO) <= 0
+                || percentageRate.compareTo(BigDecimal.valueOf(100)) > 0) {
+            throw new IllegalArgumentException("Rate must be more than 0 and at most 100");
+        }
+
+        declaration.setFinancialYear(financialYear);
+        declaration.setPercentageRate(percentageRate);
+        return declarationRepository.save(declaration);
+    }
+
+    @Transactional
+    public void deleteDeclaration(String declarationId, String groupId) {
+        DividendDeclaration declaration = getDeclarationForGroup(declarationId, groupId);
+
+        List<MemberDividend> memberDividends = memberDividendRepository.findByDeclarationId(declarationId);
+
+        // Block if any member has requested or received payment
+        boolean paymentStarted = memberDividends.stream()
+                .anyMatch(md -> !"PENDING".equals(md.getPaymentStatus()));
+        if (paymentStarted) {
+            throw new IllegalStateException(
+                "Cannot delete: payments have already started for this declaration");
+        }
+
+        // No cascade is set on the entities, so remove the member dividends first
+        memberDividendRepository.deleteAll(memberDividends);
+        declarationRepository.delete(declaration);
+    }
+
     // Get current approved declaration by group
     public DividendDeclaration getCurrentApprovedDeclarationByGroup(String groupId) {
         return declarationRepository.findLatestApprovedDeclarationByGroup(groupId).orElse(null);

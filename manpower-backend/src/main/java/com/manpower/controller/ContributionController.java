@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-@CrossOrigin(origins = {"http://localhost:8081", "http://192.168.0.102:8081"})
+
 @RestController
 @RequestMapping("/api/contributions")
 public class ContributionController {

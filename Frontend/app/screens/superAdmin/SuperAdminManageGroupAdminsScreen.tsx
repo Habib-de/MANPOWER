@@ -17,7 +17,7 @@ import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import SuperAdminBottomNav from '../../components/SuperAdminBottomNav';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 interface Member {
   id: string;

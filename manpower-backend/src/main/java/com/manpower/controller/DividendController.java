@@ -14,7 +14,7 @@ import java.math.BigDecimal;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-@CrossOrigin(origins = {"http://localhost:8081", "http://192.168.0.102:8081"})
+
 @RestController
 @RequestMapping("/api/dividends")
 public class DividendController {
@@ -82,6 +82,36 @@ public class DividendController {
             String approverId = request.get("approverId");
             DividendDeclaration approved = dividendService.approveDeclaration(declarationId, approverId);
             return ResponseEntity.ok(approved);
+        } catch (Exception e) {
+            Map<String, String> error = new HashMap<>();
+            error.put("error", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
+        }
+    }
+
+        @PutMapping("/declarations/{declarationId}")
+    public ResponseEntity<?> updateDeclaration(@PathVariable String declarationId, @RequestBody Map<String, Object> request) {
+        try {
+            String groupId = (String) request.get("groupId");
+            String financialYear = (String) request.get("financialYear");
+            BigDecimal percentageRate = BigDecimal.valueOf(((Number) request.get("percentageRate")).doubleValue());
+
+            DividendDeclaration updated = dividendService.updateDeclaration(declarationId, groupId, financialYear, percentageRate);
+            return ResponseEntity.ok(updated);
+        } catch (Exception e) {
+            Map<String, String> error = new HashMap<>();
+            error.put("error", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
+        }
+    }
+
+    @DeleteMapping("/declarations/{declarationId}")
+    public ResponseEntity<?> deleteDeclaration(@PathVariable String declarationId, @RequestParam String groupId) {
+        try {
+            dividendService.deleteDeclaration(declarationId, groupId);
+            Map<String, String> response = new HashMap<>();
+            response.put("message", "Declaration deleted");
+            return ResponseEntity.ok(response);
         } catch (Exception e) {
             Map<String, String> error = new HashMap<>();
             error.put("error", e.getMessage());

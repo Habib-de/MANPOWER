@@ -15,6 +15,7 @@ import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 @JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
 @Entity
@@ -67,15 +68,20 @@ public class Group implements Serializable {
     private String status = "Active";
 
     // ========== MPESA FIELDS ==========
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     
     @Column(name = "mpesa_consumer_key", length = 500)
     private String mpesaConsumerKey;
+
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     
     @Column(name = "mpesa_consumer_secret", length = 500)
     private String mpesaConsumerSecret;
     
     @Column(name = "mpesa_business_shortcode", length = 20)
     private String mpesaBusinessShortcode;
+
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     
     @Column(name = "mpesa_passkey", length = 500)
     private String mpesaPasskey;

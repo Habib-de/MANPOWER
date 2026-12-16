@@ -62,6 +62,9 @@ public class Notification implements Serializable {
     @Column(name = "sender_name", length = 100)
     private String senderName; // To display who sent the message
 
+    @Column(name = "whatsapp_sent", nullable = false)
+    private boolean whatsappSent = false;
+
     // Getters and Setters
 
     public String getId() {
@@ -193,5 +196,13 @@ public class Notification implements Serializable {
 
     public void setSenderName(String senderName) {
         this.senderName = senderName;
+    }
+
+        public boolean isWhatsappSent() {
+        return whatsappSent;
+    }
+
+    public void setWhatsappSent(boolean whatsappSent) {
+        this.whatsappSent = whatsappSent;
     }
 }

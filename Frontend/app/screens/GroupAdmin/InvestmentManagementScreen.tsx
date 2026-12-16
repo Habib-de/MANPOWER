@@ -13,6 +13,7 @@ import {
   Modal,
   Animated,
   Dimensions,
+  useWindowDimensions,   
 } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
 import { useRouter } from 'expo-router';
@@ -27,7 +28,7 @@ import InvestmentRecommendations from '../../../components/InvestmentRecommendat
 import { InvestmentContext } from '../../../services/geminiService';
 
 const { width } = Dimensions.get('window');
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 // ============ TYPES ============
 type Group = {
@@ -85,6 +86,8 @@ type InvestmentStatus = 'ACTIVE' | 'MATURED' | 'SOLD' | 'UNDERPERFORMING' | 'DEF
 // ============ MAIN COMPONENT ============
 export default function InvestmentManagementScreen(): React.JSX.Element {
   const router = useRouter();
+  const { width: winWidth } = useWindowDimensions();   // add
+  const isDesktop = winWidth >= 768;    
 
   // ============ STATE ============
   const [groupId, setGroupId] = useState('');
@@ -116,6 +119,13 @@ export default function InvestmentManagementScreen(): React.JSX.Element {
 const [showRecommendationDetail, setShowRecommendationDetail] = useState(false);
 const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
   const [showForm, setShowForm] = useState(false);
+    const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) => setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
 
   const [formData, setFormData] = useState<FormData>({
     investmentName: '',
@@ -165,11 +175,11 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
             fetchNearingMaturity(storedGroupId)
           ]);
         } else {
-          Alert.alert('Error', 'User session is invalid. Please log in again.');
+          showAlert('Error', 'User session is invalid. Please log in again.');
         }
       } catch (err) {
         console.error('❌ Failed to load storage:', err);
-        Alert.alert('Error', 'Could not load user or group data.');
+        showAlert('Error', 'Could not load user or group data.');
       } finally {
         setLoading(false);
       }
@@ -181,10 +191,10 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
     if (axios.isAxiosError(error)) {
       const message = error.response?.data?.message || error.message || defaultMessage;
       console.error(`❌ API Error:`, error.response?.data);
-      Alert.alert('Error', message);
+      showAlert('Error', message);
     } else {
       console.error('❌ Unexpected error:', error);
-      Alert.alert('Error', defaultMessage);
+      showAlert('Error', defaultMessage);
     }
   };
 
@@ -298,7 +308,7 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
   // ============ INVESTMENT OPERATIONS ============
   const updateInvestmentValue = async () => {
     if (!selectedInvestment || !newCurrentValue || parseFloat(newCurrentValue) < 0) {
-      Alert.alert('Validation', 'Please enter a valid current value.');
+      showAlert('Validation', 'Please enter a valid current value.');
       return;
     }
 
@@ -310,22 +320,12 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
         `${API_BASE_URL}/investments/${selectedInvestment.id}/current-value?currentValue=${currentValue}`
       );
 
-      Alert.alert(
-        'Success', 
-        `Investment value updated to KES ${currentValue.toLocaleString()}`,
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              setUpdateModalVisible(false);
-              setNewCurrentValue('');
-              setSelectedInvestment(null);
-              fetchGroupInvestments(groupId);
-              fetchGroupBalance(groupId);
-            }
-          }
-        ]
-      );
+      setUpdateModalVisible(false);
+      setNewCurrentValue('');
+      setSelectedInvestment(null);
+      fetchGroupInvestments(groupId);
+      fetchGroupBalance(groupId);
+      showAlert('Success', `Investment value updated to KES ${currentValue.toLocaleString()}`);
 
     } catch (err: unknown) {
       handleApiError(err, 'Failed to update investment value.');
@@ -344,11 +344,11 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
       
       fetchGroupInvestments(groupId);
       fetchGroupBalance(groupId);
-      Alert.alert('Success', 'Investment closed successfully!');
+      showAlert('Success', 'Investment closed successfully!');
       
     } catch (err: any) {
       console.error('❌ FAILED: API Error:', err.message);
-      Alert.alert('Error', `Failed: ${err.message}`);
+      showAlert('Error', `Failed: ${err.message}`);
     }
   };
 
@@ -406,7 +406,7 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
       const maturityDate = new Date(formData.maturityDate);
       
       if (maturityDate <= investmentDate) {
-        Alert.alert('Validation', 'Maturity date must be after investment date.');
+        showAlert('Validation', 'Maturity date must be after investment date.');
         return false;
       }
     }
@@ -415,27 +415,27 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
 
   const validateForm = (): boolean => {
     if (!formData.investmentName.trim()) {
-      Alert.alert('Validation', 'Please enter an investment name.');
+      showAlert('Validation', 'Please enter an investment name.');
       return false;
     }
     
     if (!formData.investmentType) {
-      Alert.alert('Validation', 'Please select an investment type.');
+      showAlert('Validation', 'Please select an investment type.');
       return false;
     }
 
     if (!formData.amountInvested || parseFloat(formData.amountInvested) <= 0) {
-      Alert.alert('Validation', 'Please enter a valid investment amount.');
+      showAlert('Validation', 'Please enter a valid investment amount.');
       return false;
     }
 
     if (!formData.approvedBy) {
-      Alert.alert('Validation', 'Please select who approved this investment.');
+      showAlert('Validation', 'Please select who approved this investment.');
       return false;
     }
 
     if (formData.expectedReturnRate && parseFloat(formData.expectedReturnRate) < 0) {
-      Alert.alert('Validation', 'Return rate cannot be negative.');
+      showAlert('Validation', 'Return rate cannot be negative.');
       return false;
     }
 
@@ -446,7 +446,7 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
     const investmentAmount = parseFloat(formData.amountInvested);
     
     if (investmentAmount > groupBalance) {
-      Alert.alert(
+      showAlert(
         'Insufficient Funds', 
         `Investment amount (KES ${investmentAmount.toLocaleString()}) exceeds available balance (KES ${groupBalance.toLocaleString()}).`
       );
@@ -466,7 +466,7 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
       const approvedByMember = members.find(m => m.id === formData.approvedBy);
       
       if (!approvedByMember) {
-        Alert.alert('Error', 'Selected approver not found in group members.');
+        showAlert('Error', 'Selected approver not found in group members.');
         return;
       }
 
@@ -494,32 +494,27 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
 
       await axios.post(`${API_BASE_URL}/investments`, payload);
 
-      Alert.alert(
-        'Success', 
+      showAlert(
+        'Success',
         `Investment of KES ${parseFloat(formData.amountInvested).toLocaleString()} created successfully.`,
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              setFormData({
-                investmentName: '',
-                investmentType: '',
-                amountInvested: '',
-                currentValue: '',
-                investmentDate: new Date().toISOString().split('T')[0],
-                maturityDate: '',
-                expectedReturnRate: '',
-                riskLevel: 'MEDIUM',
-                description: '',
-                approvedBy: adminId,
-              });
-              
-              fetchGroupBalance(groupId);
-              fetchGroupInvestments(groupId);
-              fetchNearingMaturity(groupId);
-            }
-          }
-        ]
+        () => {
+          setFormData({
+            investmentName: '',
+            investmentType: '',
+            amountInvested: '',
+            currentValue: '',
+            investmentDate: new Date().toISOString().split('T')[0],
+            maturityDate: '',
+            expectedReturnRate: '',
+            riskLevel: 'MEDIUM',
+            description: '',
+            approvedBy: adminId,
+          });
+          setShowForm(false);
+          fetchGroupBalance(groupId);
+          fetchGroupInvestments(groupId);
+          fetchNearingMaturity(groupId);
+        }
       );
 
     } catch (err: unknown) {
@@ -554,24 +549,26 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
   // ============ RENDER ============
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.backToHome}>← Home</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.backToHome}>← Home</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       <Animated.ScrollView 
         contentContainerStyle={[styles.container, { opacity: fadeAnim }]}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>💰 Investment Management</Text>
+        <Text style={styles.title}>Investment Management</Text>
         <Text style={styles.subtitle}>Track and manage your group's investments</Text>
         
         {/* ===== AI ACTION BUTTONS ===== */}
@@ -644,7 +641,7 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
   <InvestmentRecommendations 
     context={getInvestmentContext()}
     onRecommendationSelect={(rec) => {
-      Alert.alert(
+      showAlert(
         rec.type.replace('_', ' '),
         `${rec.suggestion}\n\n${rec.reasoning}\n\n📊 Expected Return: ${rec.expectedReturn > 0 ? '+' : ''}${rec.expectedReturn}%\n⚠️ Risk Score: ${rec.riskScore}/10`
       );
@@ -878,7 +875,7 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
                       <ActivityIndicator color="#fff" size="small" />
                     ) : (
                       <Text style={styles.submitBtnText}>
-                        💰 Create Investment
+                        Create Investment
                       </Text>
                     )}
                   </TouchableOpacity>
@@ -1211,7 +1208,8 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
                         description: selectedRecommendation.reasoning,
                       });
                       setShowRecommendationDetail(false);
-                      Alert.alert(
+                      setShowForm(true);
+                      showAlert(
                         '✅ Form Pre-filled!',
                         'Review the investment details below and click "Create Investment".'
                       );
@@ -1234,6 +1232,18 @@ const [selectedRecommendation, setSelectedRecommendation] = useState<any>(null);
                 </View>
               </ScrollView>
             )}
+          </View>
+        </View>
+      </Modal>
+
+            <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtn} onPress={closePopup}>
+              <Text style={styles.popupOkText}>OK</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -2065,4 +2075,10 @@ detailActionText: {
   fontWeight: 'bold',
   color: '#fff',
 },
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupBtn: { backgroundColor: '#2E7D32', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
 });

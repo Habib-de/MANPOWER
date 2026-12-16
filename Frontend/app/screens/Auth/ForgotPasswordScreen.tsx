@@ -10,9 +10,7 @@ import {
   ActivityIndicator, // Import ActivityIndicator for loading state
 } from 'react-native';
 import { router } from 'expo-router'; // Import router for navigation
-
-// Define your backend API base URL
-const BASE_URL =  'http://192.168.0.102:8080/api'; // Ensure this matches your backend's IP
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 export default function ForgotPasswordScreen() {
   const [email, setEmail] = useState(''); // Changed to 'email' as per backend expectation

@@ -11,13 +11,15 @@ import {
   ActivityIndicator,
   RefreshControl,
   Platform,
+  useWindowDimensions, 
+  Modal,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 const showAlert = (title: string, message: string, onOk?: () => void) => {
   console.log(`🔔 Alert: ${title} - ${message}`);
@@ -99,12 +101,15 @@ function ActionRow({
 
 function ManageGroupsScreen(): React.JSX.Element {
   const router = useRouter();
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;     
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupStats, setGroupStats] = useState<Record<string, GroupStats>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [allLoans, setAllLoans] = useState<any[]>([]);
+  const [blocked, setBlocked] = useState<{ groupName: string; reason: string } | null>(null);
 
   const fetchGroups = async () => {
     try {
@@ -266,7 +271,7 @@ function ManageGroupsScreen(): React.JSX.Element {
     const { canTerminate, reason } = canTerminateGroup(stats);
 
     if (!canTerminate) {
-      showAlert('Cannot Terminate', reason);
+      setBlocked({ groupName, reason });
       return;
     }
 
@@ -446,7 +451,7 @@ function ManageGroupsScreen(): React.JSX.Element {
               destructive
               onPress={() => {
                 if (!canTerminate) {
-                  showAlert('Cannot Terminate', reason);
+                  setBlocked({ groupName: item.groupName, reason });
                 } else {
                   handleTerminateGroup(item.id, item.groupName, stats);
                 }
@@ -470,21 +475,23 @@ function ManageGroupsScreen(): React.JSX.Element {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image
-            source={require('../../../assets/images/logo.png')}
-            style={styles.logo}
-          />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={styles.logo}
+            />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.backToHome}>← Home</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.backToHome}>← Home</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       {/* Main content */}
       <View style={styles.container}>
@@ -526,6 +533,24 @@ function ManageGroupsScreen(): React.JSX.Element {
           />
         )}
       </View>
+            <Modal
+        visible={!!blocked}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBlocked(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Ionicons name="alert-circle-outline" size={40} color="#D32F2F" />
+            <Text style={styles.modalTitle}>Cannot terminate</Text>
+            <Text style={styles.modalGroup}>{blocked?.groupName}</Text>
+            <Text style={styles.modalReason}>{blocked?.reason}</Text>
+            <TouchableOpacity style={styles.modalButton} onPress={() => setBlocked(null)}>
+              <Text style={styles.modalButtonText}>OK, got it</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <GroupAdminBottomNav current="manage-groups" />
     </SafeAreaView>
@@ -724,6 +749,39 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 10,
   },
+
+  // ── Blocked-termination modal ──────────────────────────────
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    backgroundColor: '#fff',
+    borderRadius: 14,
+    padding: 22,
+    width: '100%',
+    maxWidth: 420,
+    alignItems: 'center',
+  },
+  modalTitle: { fontSize: 18, fontWeight: 'bold', color: '#C62828', marginTop: 8 },
+  modalGroup: { fontSize: 14, color: '#666', marginTop: 2, marginBottom: 10 },
+  modalReason: {
+    fontSize: 15,
+    color: '#333',
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 18,
+  },
+  modalButton: {
+    backgroundColor: '#1565C0',
+    borderRadius: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 28,
+  },
+  modalButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
 });
 
 export default ManageGroupsScreen;

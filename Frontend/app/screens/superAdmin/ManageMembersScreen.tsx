@@ -9,11 +9,12 @@ import {
   TouchableOpacity,
   Alert,
   ActivityIndicator,
+  Modal,
 } from 'react-native';
 import { router } from 'expo-router';
 import SuperAdminBottomNav from '../../components/SuperAdminBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 type Member = {
   id: string;
@@ -28,7 +29,9 @@ type Member = {
 
 type Group = {
   id: string;
-  name: string;
+  groupName: string;
+  createdBy?: string;
+  members?: any[];
 };
 
 const filters = ['All', 'Active', 'Inactive', 'Terminated', 'GroupAdmin', 'Member'];
@@ -40,6 +43,33 @@ export default function ManageMembersScreen(): React.JSX.Element {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+    const [switchTarget, setSwitchTarget] = useState<Member | null>(null);
+  const [switchError, setSwitchError] = useState('');
+
+  const switchGroup = switchTarget
+    ? (switchTarget.role === 'GroupAdmin' && groups.find((g) => g.createdBy === switchTarget.id)) ||
+      groups.find((g) => g.members?.some((x) => x.id === switchTarget.id))
+    : undefined;
+
+  const closeSwitch = () => {
+    setSwitchTarget(null);
+    setSwitchError('');
+  };
+
+  const makeAdmin = async (id: string) => {
+    try {
+      const res = await fetch(`${BASE_URL}/members/${id}/make-admin`, { method: 'POST' });
+      if (!res.ok) {
+        setSwitchError((await res.text()) || `Failed (${res.status})`);
+        return;
+      }
+      closeSwitch();
+      fetchMembers();
+      fetchGroups();
+    } catch (error) {
+      setSwitchError('Something went wrong.');
+    }
+  };
 
   const fetchMembers = async () => {
     try {
@@ -159,7 +189,7 @@ export default function ManageMembersScreen(): React.JSX.Element {
                   ]}
                   onPress={() => setSelectedGroupId(group.id)}
                 >
-                  <Text style={styles.groupText}>{group.name}</Text>
+                  <Text style={styles.groupText}>{group.groupName}</Text>
                 </TouchableOpacity>
               ))}
             </ScrollView>
@@ -187,6 +217,12 @@ export default function ManageMembersScreen(): React.JSX.Element {
                   <Text style={styles.btnText}>Edit</Text>
                 </TouchableOpacity>
 
+                                {(m.role === 'Member' || m.role === 'GroupAdmin') && (
+                  <TouchableOpacity style={styles.switchBtn} onPress={() => setSwitchTarget(m)}>
+                    <Text style={styles.btnText}>Switch</Text>
+                  </TouchableOpacity>
+                )}
+
                 <TouchableOpacity
                   style={styles.deleteBtn}
                   onPress={() => handleDelete(m.id, `${m.firstName} ${m.lastName}`)}
@@ -198,6 +234,43 @@ export default function ManageMembersScreen(): React.JSX.Element {
           ))
         )}
       </ScrollView>
+
+            <Modal visible={!!switchTarget} transparent animationType="fade" onRequestClose={closeSwitch}>
+        <View style={styles.backdrop}>
+          <View style={styles.popup}>
+            {!switchGroup ? (
+              <Text>This person has no group.</Text>
+            ) : switchTarget?.role === 'Member' ? (
+              <>
+                <Text style={styles.name}>
+                  Make {switchTarget.firstName} the GroupAdmin of {switchGroup.groupName}?
+                </Text>
+                <Text>The current admin will become a Member.</Text>
+                <TouchableOpacity style={styles.popupBtn} onPress={() => makeAdmin(switchTarget.id)}>
+                  <Text style={styles.btnText}>Yes, switch</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <Text style={styles.name}>Who should replace {switchTarget?.firstName}?</Text>
+                <ScrollView style={{ maxHeight: 260 }}>
+                  {switchGroup.members
+                    ?.filter((x) => x.role === 'Member' && x.status === 'Active')
+                    .map((x) => (
+                      <TouchableOpacity key={x.id} style={styles.popupBtn} onPress={() => makeAdmin(x.id)}>
+                        <Text style={styles.btnText}>{x.firstName} {x.lastName}</Text>
+                      </TouchableOpacity>
+                    ))}
+                </ScrollView>
+              </>
+            )}
+            {!!switchError && <Text style={{ color: '#D32F2F' }}>{switchError}</Text>}
+            <TouchableOpacity onPress={closeSwitch}>
+              <Text style={{ textAlign: 'center', padding: 8 }}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <SuperAdminBottomNav current="members" />
     </SafeAreaView>
@@ -301,6 +374,10 @@ const styles = StyleSheet.create({
     padding: 8,
     borderRadius: 6,
   },
+    switchBtn: { backgroundColor: '#F9A825', padding: 8, borderRadius: 6 },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24 },
+  popup: { backgroundColor: '#fff', borderRadius: 12, padding: 18, gap: 10, width: '100%', maxWidth: 420, alignSelf: 'center' },
+  popupBtn: { backgroundColor: '#2E7D32', padding: 10, borderRadius: 6, alignItems: 'center', marginTop: 6 },
   btnText: {
     color: '#fff',
     fontWeight: '600',

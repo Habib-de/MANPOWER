@@ -19,6 +19,7 @@ public class LoginResponse {
     private String modifiedBy;     // NEW: Modified By
     private String createdOn;      // NEW: Created On (as String)
     private String modifiedOn;     // NEW: Modified On (as String)
+    private String token;          // JWT login token
 
     // Default constructor
     public LoginResponse() {
@@ -62,6 +63,7 @@ public class LoginResponse {
     public String getModifiedBy() { return modifiedBy; } // NEW
     public String getCreatedOn() { return createdOn; } // NEW
     public String getModifiedOn() { return modifiedOn; } // NEW
+    public String getToken() { return token; }
 
     // --- Setters ---
     public void setId(String id) { this.id = id; }
@@ -79,4 +81,5 @@ public class LoginResponse {
     public void setModifiedBy(String modifiedBy) { this.modifiedBy = modifiedBy; } // NEW
     public void setCreatedOn(LocalDateTime createdOn) { this.createdOn = (createdOn != null) ? createdOn.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME) : null; } // NEW
     public void setModifiedOn(LocalDateTime modifiedOn) { this.modifiedOn = (modifiedOn != null) ? modifiedOn.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME) : null; } // NEW
+    public void setToken(String token) { this.token = token; }
 }

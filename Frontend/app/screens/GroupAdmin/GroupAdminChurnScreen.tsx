@@ -13,6 +13,7 @@ import {
   Image,
   Modal,
   FlatList,
+  useWindowDimensions, 
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
@@ -20,8 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ProgressChart, BarChart } from 'react-native-chart-kit';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
-const FLASK_CHURN_URL = 'http://192.168.0.102:5001';
+import { API_BASE_URL as BASE_URL, CHURN_URL as FLASK_CHURN_URL } from '../../../utils/config';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CHART_WIDTH = SCREEN_WIDTH - 32;
 
@@ -73,6 +73,8 @@ interface Group {
 
 export default function GroupAdminChurnScreen() {
   const router = useRouter();
+  const { width: winWidth } = useWindowDimensions();   // add
+  const isDesktop = winWidth >= 768;  
   
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -86,6 +88,10 @@ export default function GroupAdminChurnScreen() {
   
   // Show all members modal
   const [showAllMembers, setShowAllMembers] = useState(false);
+
+  // Popup modal (replaces Alert)
+  const [popup, setPopup] = useState<{ title: string; message: string } | null>(null);
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
 
   const fetchGroupName = async (groupId: string) => {
     try {
@@ -118,11 +124,11 @@ export default function GroupAdminChurnScreen() {
           await fetchGroupName(result.data.group_id);
         }
       } else {
-        Alert.alert('Error', 'Failed to load churn analysis data');
+        showAlert('Error', 'Failed to load churn analysis data');
       }
     } catch (error) {
       console.error('Error fetching churn data:', error);
-      Alert.alert(
+      showAlert(
         'Service Unavailable',
         'Unable to load member risk analysis. Please check if the ML service is running.'
       );
@@ -143,11 +149,11 @@ export default function GroupAdminChurnScreen() {
         setSelectedMember(result.data);
         setModalVisible(true);
       } else {
-        Alert.alert('Error', 'Could not load member details');
+        showAlert('Error', 'Could not load member details');
       }
     } catch (error) {
       console.error('Error fetching member details:', error);
-      Alert.alert('Error', 'Failed to load member details');
+      showAlert('Error', 'Failed to load member details');
     } finally {
       setLoadingMember(false);
     }
@@ -276,23 +282,25 @@ export default function GroupAdminChurnScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Simple Header */}
-      <View style={styles.headerContainer}>
-        <View style={styles.logoContainer}>
-          <Image
-            source={require('../../../assets/images/logo.png')}
-            style={styles.logo}
-          />
-          <Text style={styles.groupNameHeader}>
-            {groupName || 'My Group'}
-          </Text>
-        </View>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoContainer}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={styles.logo}
+            />
+            <Text style={styles.groupNameHeader}>
+              {groupName || 'My Group'}
+            </Text>
+          </View>
 
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={22} color="#1565C0" />
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
-      </View>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+            <Ionicons name="arrow-back" size={22} color="#1565C0" />
+            <Text style={styles.backButtonText}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -322,7 +330,7 @@ export default function GroupAdminChurnScreen() {
               </Text>
               <View style={styles.healthCardValueContainer}>
                 <Text style={[styles.healthCardValue, { color: healthDescription.color }]}>
-                  {churnData.health_score}%
+                  {healthDescription.realHealthScore.toFixed(0)}%
                 </Text>
               </View>
               
@@ -634,7 +642,7 @@ export default function GroupAdminChurnScreen() {
                 <View style={styles.modalActions}>
                   <TouchableOpacity 
                     style={[styles.modalActionButton, styles.modalCallButton]}
-                    onPress={() => Alert.alert('Call', `Calling ${selectedMember.member_name}...`)}
+                    onPress={() => showAlert('Call', `Calling ${selectedMember.member_name}...`)}
                   >
                     <Ionicons name="call" size={18} color="#FFF" />
                     <Text style={styles.modalActionButtonText}>Call Member</Text>
@@ -642,7 +650,7 @@ export default function GroupAdminChurnScreen() {
                   
                   <TouchableOpacity 
                     style={[styles.modalActionButton, styles.modalMessageButton]}
-                    onPress={() => Alert.alert('Message', `Send SMS to ${selectedMember.member_name}`)}
+                    onPress={() => showAlert('Message', `Send SMS to ${selectedMember.member_name}`)}
                   >
                     <Ionicons name="chatbubble" size={18} color="#FFF" />
                     <Text style={styles.modalActionButtonText}>Send SMS</Text>
@@ -706,6 +714,18 @@ export default function GroupAdminChurnScreen() {
               contentContainerStyle={styles.allMembersList}
               showsVerticalScrollIndicator={false}
             />
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtn} onPress={() => setPopup(null)}>
+              <Text style={styles.popupOkText}>OK</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -1336,4 +1356,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 16,
   },
+    popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupBtn: { backgroundColor: '#1976D2', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
 });

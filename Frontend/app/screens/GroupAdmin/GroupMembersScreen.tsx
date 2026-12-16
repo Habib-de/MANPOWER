@@ -13,21 +13,31 @@ import {
   Image,
   ActivityIndicator,
   useWindowDimensions,
+  Modal,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 function GroupMembersScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions(); // 👈 Add this
+   const isDesktop = width >= 768;  
   const [members, setMembers] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Inactive' | 'Terminated'>('All');
   const [loading, setLoading] = useState(true);
+    const [popup, setPopup] = useState<{
+    title: string;
+    message: string;
+    confirmText?: string;
+    onConfirm?: () => void;
+  } | null>(null);
+
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
 
   useEffect(() => {
     const fetchMembersWithContributions = async () => {
@@ -65,7 +75,7 @@ function GroupMembersScreen() {
 
         setMembers(allMembers);
       } catch (err) {
-        Alert.alert('Error', 'Failed to fetch members or contributions.');
+        showAlert('Error', 'Failed to fetch members or contributions.');
       } finally {
         setLoading(false);
       }
@@ -86,7 +96,20 @@ function GroupMembersScreen() {
   const handleCall = (phone: string) => Linking.openURL(`tel:${phone}`);
   const handleEmail = (email: string) => Linking.openURL(`mailto:${email}`);
 
-  const handleToggleStatus = async (member: any) => {
+  const handleToggleStatus = (member: any) => {
+    const newStatus = member.status === 'Active' ? 'Inactive' : 'Active';
+    setPopup({
+      title: `${newStatus === 'Inactive' ? 'Deactivate' : 'Activate'} member`,
+      message: `Make ${member.firstName} ${member.lastName} ${newStatus}?`,
+      confirmText: newStatus === 'Inactive' ? 'Deactivate' : 'Activate',
+      onConfirm: () => {
+        setPopup(null);
+        updateStatus(member);
+      },
+    });
+  };
+
+  const updateStatus = async (member: any) => {
     const newStatus = member.status === 'Active' ? 'Inactive' : 'Active';
 
     const payload = {
@@ -121,9 +144,9 @@ function GroupMembersScreen() {
         prev.map((m) => (m.id === member.id ? { ...m, status: newStatus } : m))
       );
 
-      Alert.alert('Success', `Member is now ${newStatus}`);
+      showAlert('Success', `Member is now ${newStatus}`);
     } catch (err) {
-      Alert.alert('Error', `Status update failed: ${err}`);
+      showAlert('Error', 'Status update failed. Please try again.');
     }
   };
 
@@ -201,17 +224,20 @@ function GroupMembersScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.backToHome}>← Home</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.backToHome}>← Home</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       <View style={styles.container}>
         <Text style={styles.title}>Group Members</Text>
@@ -259,6 +285,28 @@ function GroupMembersScreen() {
           />
         )}
       </View>
+
+            <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <View style={styles.popupButtons}>
+              {popup?.onConfirm && (
+                <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setPopup(null)}>
+                  <Text style={styles.popupCancelText}>Cancel</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.popupBtn}
+                onPress={popup?.onConfirm ?? (() => setPopup(null))}
+              >
+                <Text style={styles.popupOkText}>{popup?.confirmText ?? (popup?.onConfirm ? 'Confirm' : 'OK')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <GroupAdminBottomNav current="group-members" />
     </SafeAreaView>
@@ -363,6 +411,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+    popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupButtons: { flexDirection: 'row', gap: 10 },
+  popupBtn: { flex: 1, backgroundColor: '#1976D2', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupCancel: { backgroundColor: '#EEEEEE' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  popupCancelText: { color: '#000000', fontWeight: 'bold', fontSize: 13 },
 });
 
 export default GroupMembersScreen;

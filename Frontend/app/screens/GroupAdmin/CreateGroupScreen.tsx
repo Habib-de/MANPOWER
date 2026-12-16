@@ -16,7 +16,7 @@ import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 
 // IMPORTANT: Replace with your actual backend IP or hostname if different
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 function CreateGroupScreen() {
   const navigation = useNavigation<StackNavigationProp<any>>();

@@ -13,25 +13,33 @@ import {
   ScrollView,
   Platform,
   RefreshControl,
+  useWindowDimensions, 
 } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MemberBottomNav from '../../components/MemberBottomNav';
+import { LinearGradient } from 'expo-linear-gradient';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// Alert helper function
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+type PopupState = { title: string; message: string; onOk?: () => void } | null;
+
+function AppPopup({ popup, onClose }: { popup: PopupState; onClose: () => void }) {
+  if (!popup) return null;
+  return (
+    <View style={styles.popupOverlay}>
+      <View style={styles.popupCard}>
+        <Text style={styles.popupTitle}>{popup.title}</Text>
+        <ScrollView style={styles.popupBody}>
+          <Text style={styles.popupMessage}>{popup.message}</Text>
+        </ScrollView>
+        <TouchableOpacity style={styles.popupButton} onPress={onClose}>
+          <Text style={styles.popupButtonText}>OK</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
 
 // Interfaces
 interface Member {
@@ -67,6 +75,16 @@ interface LoanRequest {
 type TabType = 'pending' | 'history';
 
 export default function GuarantorRequestsScreen() {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768; 
+  const [popup, setPopup] = useState<PopupState>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) =>
+    setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    cb?.();
+  }; 
   const [pendingRequests, setPendingRequests] = useState<LoanRequest[]>([]);
   const [historyRequests, setHistoryRequests] = useState<LoanRequest[]>([]);
   const [activeTab, setActiveTab] = useState<TabType>('pending');
@@ -85,24 +103,20 @@ export default function GuarantorRequestsScreen() {
     try {
       console.log('🔍 Fetching guarantor requests for member:', memberId);
       
-      // Fetch all loans
-      const loansRes = await fetch(`${BASE_URL}/loans`);
+      // Only loans where I am the guarantor (the server checks this from the token)
+      const loansRes = await fetch(`${BASE_URL}/loans/guaranteeing/me`);
       if (!loansRes.ok) {
         throw new Error('Failed to fetch loans');
       }
       
-      const allLoans: LoanRequest[] = await loansRes.json();
-      console.log('📋 Total loans fetched:', allLoans.length);
+      const myGuarantees: LoanRequest[] = await loansRes.json();
+      console.log('📋 Loans I guarantee:', myGuarantees.length);
       
       // Separate into pending and history
-      const pending = allLoans.filter(loan => 
-        loan.guarantor?.id === memberId && 
-        loan.status === 'PENDING_GUARANTOR'
-      );
+      const pending = myGuarantees.filter(loan => loan.status === 'PENDING_GUARANTOR');
       
-      const history = allLoans.filter(loan => 
-        loan.guarantor?.id === memberId && 
-        (loan.status === 'APPROVED' || loan.status === 'REJECTED' || loan.status === 'ACTIVE' || loan.status === 'PAID')
+      const history = myGuarantees.filter(loan => 
+        ['PENDING_ADMIN_REVIEW', 'APPROVED', 'REJECTED', 'ACTIVE', 'PAID'].includes(loan.status)
       );
       
       console.log('📋 Pending guarantor requests:', pending.length);
@@ -225,6 +239,7 @@ export default function GuarantorRequestsScreen() {
       case 'ACTIVE': return '#2196F3';
       case 'REJECTED': return '#F44336';
       case 'PAID': return '#1B5E20';
+      case 'PENDING_ADMIN_REVIEW': return '#3B82F6';
       default: return '#666';
     }
   };
@@ -235,6 +250,7 @@ export default function GuarantorRequestsScreen() {
       case 'ACTIVE': return '🔄';
       case 'REJECTED': return '❌';
       case 'PAID': return '💰';
+      case 'PENDING_ADMIN_REVIEW': return '👀';
       default: return '📋';
     }
   };
@@ -244,82 +260,61 @@ export default function GuarantorRequestsScreen() {
     return new Date(dateString).toLocaleDateString('en-KE');
   };
 
-  const renderRequestCard = ({ item }: { item: LoanRequest }) => (
-    <TouchableOpacity 
-      style={styles.requestCard} 
+  const popupEl = <AppPopup popup={popup} onClose={closePopup} />;
+  const pendingGuaranteeTotal = pendingRequests.reduce((sum, l) => sum + (l.guarantorAmount || 0), 0);
+
+    const renderRequestCard = ({ item }: { item: LoanRequest }) => (
+    <TouchableOpacity
+      style={styles.requestCard}
       onPress={() => {
         setSelectedLoan(item);
         setDetailsModalVisible(true);
       }}
     >
-      <View style={styles.cardHeader}>
+      <View style={styles.compactTop}>
         <View style={styles.borrowerInfo}>
-          <Text style={styles.borrowerName}>
+          <Text style={styles.borrowerName} numberOfLines={1}>
             {item.member?.firstName} {item.member?.lastName}
           </Text>
-          <Text style={styles.borrowerEmail}>{item.member?.email}</Text>
+          <Text style={styles.compactDate}>Requested {formatDate(item.startDate)}</Text>
         </View>
+
         {item.isMlApproved && (
           <View style={styles.mlBadge}>
             <Text style={styles.mlBadgeText}>🤖 AI</Text>
           </View>
         )}
+
+        {activeTab === 'history' && (
+          <View style={[styles.statusBadge, { backgroundColor: getStatusColor(item.status) + '20', marginLeft: 6 }]}>
+            <Text style={[styles.statusText, { color: getStatusColor(item.status) }]}>
+              {getStatusIcon(item.status)} {item.status.replace(/_/g, ' ')}
+            </Text>
+          </View>
+        )}
+
+        <Text style={styles.chevron}>›</Text>
       </View>
 
-      <View style={styles.cardDetails}>
-        <View style={styles.detailRow}>
-          <Text style={styles.detailLabel}>Loan Amount:</Text>
-          <Text style={styles.detailValue}>KES {item.amount.toLocaleString('en-KE')}</Text>
+      <View style={styles.compactAmounts}>
+        <View style={styles.amountCol}>
+          <Text style={styles.amountLabel}>Loan</Text>
+          <Text style={styles.amountValue}>KES {item.amount.toLocaleString('en-KE')}</Text>
         </View>
-        <View style={styles.detailRow}>
-          <Text style={styles.detailLabel}>Guarantee Amount:</Text>
-          <Text style={[styles.detailValue, styles.guaranteeAmount]}>
+        <View style={styles.amountDivider} />
+        <View style={styles.amountCol}>
+          <Text style={styles.amountLabel}>Your guarantee</Text>
+          <Text style={[styles.amountValue, { color: '#2E7D32' }]}>
             KES {item.guarantorAmount?.toLocaleString('en-KE') || 'N/A'}
           </Text>
         </View>
-        <View style={styles.detailRow}>
-          <Text style={styles.detailLabel}>Reason:</Text>
-          <Text style={styles.detailValue} numberOfLines={2}>{item.reason}</Text>
-        </View>
-        {item.mlRiskLevel && (
-          <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>AI Risk Level:</Text>
-            <Text style={[styles.riskBadge, { backgroundColor: getRiskColor(item.mlRiskLevel) + '20', color: getRiskColor(item.mlRiskLevel) }]}>
-              {item.mlRiskLevel}
-            </Text>
-          </View>
-        )}
-      </View>
-
-      <View style={styles.cardFooter}>
-        <Text style={styles.requestDate}>
-          Requested: {formatDate(item.startDate)}
-        </Text>
-        {activeTab === 'history' && (
-          <View style={[styles.statusBadge, { backgroundColor: getStatusColor(item.status) + '20' }]}>
-            <Text style={[styles.statusText, { color: getStatusColor(item.status) }]}>
-              {getStatusIcon(item.status)} {item.status}
-            </Text>
-          </View>
-        )}
-        {activeTab === 'pending' && (
-          <TouchableOpacity 
-            style={styles.viewButton}
-            onPress={() => {
-              setSelectedLoan(item);
-              setDetailsModalVisible(true);
-            }}
-          >
-            <Text style={styles.viewButtonText}>View Details →</Text>
-          </TouchableOpacity>
-        )}
       </View>
     </TouchableOpacity>
   );
 
   const renderEmptyState = () => (
     <View style={styles.emptyContainer}>
-      <Text style={styles.emptyIcon}>🤝</Text>
+      <Text style={styles.emptyIcon}></Text>
       <Text style={styles.emptyTitle}>
         {activeTab === 'pending' ? 'No Pending Requests' : 'No History'}
       </Text>
@@ -342,41 +337,25 @@ export default function GuarantorRequestsScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.brandText}>
-            <Text style={styles.brandMan}>MAN</Text>
-            <Text style={styles.brandPower}>POWER</Text>
-          </Text>
+            {/* Header: phone only */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={styles.logoContainer}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.brandText}>
+              <Text style={styles.brandMan}>MAN</Text>
+              <Text style={styles.brandPower}>POWER</Text>
+            </Text>
+          </View>
+          <View style={styles.headerButtons}>
+            <TouchableOpacity style={styles.dashboardButton} onPress={() => router.back()}>
+              <Text style={styles.dashboardButtonText}>← Back</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-        <View style={styles.headerButtons}>
-          <TouchableOpacity style={styles.dashboardButton} onPress={() => router.back()}>
-            <Text style={styles.dashboardButtonText}>← Back</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      )}
 
-      {/* Tab Bar */}
-      <View style={styles.tabBar}>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'pending' && styles.activeTab]}
-          onPress={() => setActiveTab('pending')}
-        >
-          <Text style={[styles.tabText, activeTab === 'pending' && styles.activeTabText]}>
-            ⏳ Pending ({pendingRequests.length})
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'history' && styles.activeTab]}
-          onPress={() => setActiveTab('history')}
-        >
-          <Text style={[styles.tabText, activeTab === 'history' && styles.activeTabText]}>
-            📜 History ({historyRequests.length})
-          </Text>
-        </TouchableOpacity>
-      </View>
+      
 
       <ScrollView
         style={styles.scrollContainer}
@@ -385,12 +364,59 @@ export default function GuarantorRequestsScreen() {
         }
       >
         <View style={styles.contentContainer}>
-          {/* Member Info Card */}
-          <View style={styles.memberCard}>
-            <Text style={styles.memberName}>Welcome, {memberName}</Text>
-            <Text style={styles.memberInfo}>
-              As a guarantor, you are responsible for repaying this loan if the borrower defaults.
-            </Text>
+                   {/* Top strip */}
+          <LinearGradient
+            colors={['#DDF0DF', '#E3F2FD']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.overviewStrip}
+          >
+            <View style={styles.stripLeft}>
+              <Text style={styles.stripTitle}>Guarantee Requests</Text>
+              <Text style={styles.stripSub} numberOfLines={2}>
+                Welcome, {memberName} · you repay the guaranteed amount if the borrower defaults
+              </Text>
+            </View>
+          </LinearGradient>
+
+          {/* Stats card */}
+          <View style={styles.statsCard}>
+            <View style={styles.statCol}>
+              <Text style={styles.statLabel}>Pending</Text>
+              <Text style={styles.statValue}>{pendingRequests.length}</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statCol}>
+              <Text style={styles.statLabel}>Pending guarantee</Text>
+              <Text style={[styles.statValue, { color: '#2E7D32' }]}>
+                KES {pendingGuaranteeTotal.toLocaleString('en-KE')}
+              </Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statCol}>
+              <Text style={styles.statLabel}>History</Text>
+              <Text style={styles.statValue}>{historyRequests.length}</Text>
+            </View>
+          </View>
+
+          {/* Tabs */}
+          <View style={styles.tabRow}>
+            <TouchableOpacity
+              style={[styles.tabChip, activeTab === 'pending' && styles.tabChipActive]}
+              onPress={() => setActiveTab('pending')}
+            >
+              <Text style={[styles.tabChipText, activeTab === 'pending' && styles.tabChipTextActive]}>
+                Pending ({pendingRequests.length})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.tabChip, activeTab === 'history' && styles.tabChipActive]}
+              onPress={() => setActiveTab('history')}
+            >
+              <Text style={[styles.tabChipText, activeTab === 'history' && styles.tabChipTextActive]}>
+                History ({historyRequests.length})
+              </Text>
+            </TouchableOpacity>
           </View>
 
           {/* Requests List */}
@@ -447,7 +473,7 @@ export default function GuarantorRequestsScreen() {
               <ScrollView style={styles.modalScrollView}>
                 {/* Borrower Info */}
                 <View style={styles.sectionCard}>
-                  <Text style={styles.sectionTitle}>👤 Borrower Information</Text>
+                  <Text style={styles.sectionTitle}>Borrower Information</Text>
                   <View style={styles.infoRow}>
                     <Text style={styles.infoLabel}>Name:</Text>
                     <Text style={styles.infoValue}>
@@ -466,7 +492,7 @@ export default function GuarantorRequestsScreen() {
 
                 {/* Loan Details */}
                 <View style={styles.sectionCard}>
-                  <Text style={styles.sectionTitle}>💰 Loan Information</Text>
+                  <Text style={styles.sectionTitle}>Loan Information</Text>
                   <View style={styles.infoRow}>
                     <Text style={styles.infoLabel}>Loan Amount:</Text>
                     <Text style={styles.infoValue}>KES {selectedLoan.amount.toLocaleString('en-KE')}</Text>
@@ -510,7 +536,7 @@ export default function GuarantorRequestsScreen() {
                 {/* AI Assessment (if ML-approved) */}
                 {selectedLoan.isMlApproved && (
                   <View style={styles.sectionCard}>
-                    <Text style={styles.sectionTitle}>🤖 AI Risk Assessment</Text>
+                    <Text style={styles.sectionTitle}>AI Risk Assessment</Text>
                     <View style={styles.infoRow}>
                       <Text style={styles.infoLabel}>Risk Level:</Text>
                       <Text style={[styles.riskBadgeLarge, { backgroundColor: getRiskColor(selectedLoan.mlRiskLevel) + '20', color: getRiskColor(selectedLoan.mlRiskLevel) }]}>
@@ -548,7 +574,7 @@ export default function GuarantorRequestsScreen() {
                       {processingId === selectedLoan.id ? (
                         <ActivityIndicator size="small" color="#F44336" />
                       ) : (
-                        <Text style={styles.declineButtonText}>❌ Decline</Text>
+                        <Text style={styles.declineButtonText}>Decline</Text>
                       )}
                     </TouchableOpacity>
 
@@ -560,7 +586,7 @@ export default function GuarantorRequestsScreen() {
                       {processingId === selectedLoan.id ? (
                         <ActivityIndicator size="small" color="#FFFFFF" />
                       ) : (
-                        <Text style={styles.acceptButtonText}>✅ Accept Guarantee</Text>
+                        <Text style={styles.acceptButtonText}>Accept</Text>
                       )}
                     </TouchableOpacity>
                   </View>
@@ -568,9 +594,11 @@ export default function GuarantorRequestsScreen() {
               </ScrollView>
             )}
           </View>
+          {detailsModalVisible && popupEl}
         </View>
       </Modal>
 
+      {!detailsModalVisible && popupEl}
       <MemberBottomNav current="none" />
     </SafeAreaView>
   );
@@ -627,7 +655,32 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
 
-  contentContainer: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 20 },
+  contentContainer: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 20 },
+
+  overviewStrip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 14, marginBottom: 8 },
+  stripLeft: { flex: 1, minWidth: 0 },
+  stripTitle: { fontSize: 20, fontWeight: 'bold', color: '#1B3A2A' },
+  stripSub: { fontSize: 12, color: '#5A6B63', marginTop: 2 },
+
+  statsCard: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: '#FFFFFF', borderRadius: 14, paddingVertical: 12, paddingHorizontal: 8, marginBottom: 10 },
+  statCol: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
+  statDivider: { width: 1, alignSelf: 'stretch', backgroundColor: '#ECEFF1' },
+  statLabel: { fontSize: 12, color: '#6B7280', marginBottom: 2, textAlign: 'center' },
+  statValue: { fontSize: 15, fontWeight: 'bold', color: '#1F2937', textAlign: 'center' },
+
+  tabRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  tabChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, backgroundColor: '#E0E0E0' },
+  tabChipActive: { backgroundColor: '#388E3C' },
+  tabChipText: { fontSize: 12, fontWeight: 'bold', color: '#555' },
+  tabChipTextActive: { color: '#FFFFFF' },
+
+  popupOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 24, zIndex: 2000 },
+  popupCard: { backgroundColor: '#fff', borderRadius: 12, padding: 18, width: '100%', maxWidth: 420 },
+  popupTitle: { fontSize: 17, fontWeight: 'bold', color: '#1B5E20', marginBottom: 8 },
+  popupBody: { maxHeight: 260, marginBottom: 14 },
+  popupMessage: { fontSize: 14, color: '#444', lineHeight: 20 },
+  popupButton: { backgroundColor: '#388E3C', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
 
   memberCard: {
     backgroundColor: '#2196F3',
@@ -638,13 +691,22 @@ const styles = StyleSheet.create({
   memberName: { fontSize: 18, fontWeight: 'bold', color: '#FFFFFF', marginBottom: 8 },
   memberInfo: { fontSize: 13, color: '#E3F2FD', lineHeight: 18 },
 
-  listContainer: { paddingBottom: 16 },
+  listContainer: { paddingBottom: 8 },
+
+  compactTop: { flexDirection: 'row', alignItems: 'center' },
+  compactDate: { fontSize: 11, color: '#9CA3AF', marginTop: 1 },
+  chevron: { fontSize: 22, color: '#9CA3AF', marginLeft: 8, lineHeight: 24 },
+  compactAmounts: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F6FAF6', borderRadius: 10, paddingVertical: 8, marginTop: 8 },
+  amountCol: { flex: 1, alignItems: 'center' },
+  amountDivider: { width: 1, alignSelf: 'stretch', backgroundColor: '#E3EBE3' },
+  amountLabel: { fontSize: 11, color: '#6B7280' },
+  amountValue: { fontSize: 14, fontWeight: 'bold', color: '#1F2937', marginTop: 1 },
 
   requestCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
+    padding: 12,
+    marginBottom: 8,
     elevation: 2,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },

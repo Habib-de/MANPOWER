@@ -12,13 +12,15 @@ import {
   TextInput,
   Dimensions,
   RefreshControl,
+  useWindowDimensions,
+   Image, 
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { AuthContext } from '../../../app/_layout';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 const { width: screenWidth } = Dimensions.get('window');
 
 interface Member {
@@ -66,7 +68,7 @@ interface Loan {
   amount: number;
   outstandingBalance: number;
   totalPaid: number | null;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAID';
+  status: 'PENDING' | 'PENDING_GUARANTOR' | 'PENDING_ADMIN_REVIEW' | 'APPROVED' | 'ACTIVE' | 'OVERDUE' | 'REJECTED' | 'PAID';
   createdOn: string;
   dueDate: string; 
   reason: string;
@@ -79,6 +81,8 @@ interface Loan {
   mlRecommendation?: string;
   isMlApproved?: boolean;
   mlDecisionReasoning?: string;
+  guarantor?: Member;
+  guarantorAmount?: number;
 }
 
 interface MLAnalytics {
@@ -119,10 +123,27 @@ const checkOverdueLoans = (loans: Loan[]): Loan[] => {
   return updatedLoans;
 };
 
+// ---- Human-in-the-loop helpers ----
+const normalizeRec = (v?: string) => (v || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+const aiApproves = (loan: Loan) => normalizeRec(loan.mlRecommendation).startsWith('APPROVE');
+const aiRejects = (loan: Loan) => normalizeRec(loan.mlRecommendation) === 'REJECT';
+// True when the admin's choice goes against the AI (or there is no usable AI decision)
+const disagreesWithAi = (loan: Loan, decision: 'APPROVE' | 'DECLINE') => {
+  if (aiApproves(loan)) return decision === 'DECLINE';
+  if (aiRejects(loan)) return decision === 'APPROVE';
+  return true;
+};
+const statusLabel = (s: string) =>
+  s === 'PENDING_ADMIN_REVIEW' ? 'AWAITING REVIEW'
+  : s === 'PENDING_GUARANTOR' ? 'AWAITING GUARANTOR'
+  : s.replace(/_/g, ' ');
+
 export default function LoanManagementScreen() {
   const router = useRouter();
   const { userRole } = useContext(AuthContext)!;
-
+  const { width: winWidth } = useWindowDimensions();
+  const isDesktop = winWidth >= 768; 
+  const tableWidth = Math.max(winWidth - 40, 1000);
   const [loadingHistorical, setLoadingHistorical] = useState(true);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [historicalLoans, setHistoricalLoans] = useState<Loan[]>([]);
@@ -132,6 +153,18 @@ export default function LoanManagementScreen() {
   const [groupAdminDetails, setGroupAdminDetails] = useState<Member | null>(null);
   const [mlAnalytics, setMlAnalytics] = useState<MLAnalytics | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+    const [popup, setPopup] = useState<{ title: string; message: string } | null>(null);
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
+
+  // Human-in-the-loop review
+  const [reviewQueue, setReviewQueue] = useState<Loan[]>([]);
+  const [reviewQueueError, setReviewQueueError] = useState<string | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<Loan | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<'APPROVE' | 'DECLINE'>('APPROVE');
+  const [reviewReason, setReviewReason] = useState('');
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
 
   // Modals
   const [isContributionsModalVisible, setIsContributionsModalVisible] = useState(false);
@@ -154,6 +187,7 @@ export default function LoanManagementScreen() {
   // Filters
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'APPROVED' | 'REJECTED' | 'PAID'>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'AI' | 'TRADITIONAL'>('ALL');
+const [searchQuery, setSearchQuery] = useState('');
 
   // Risk color mapping
   const getRiskColor = (risk: string) => {
@@ -175,6 +209,28 @@ export default function LoanManagementScreen() {
     setRefreshing(false);
   }, [groupAdminId]);
 
+  const fetchReviewQueue = useCallback(async (adminId: string, groupIds: string[]) => {
+    try {
+      const lists = await Promise.all(
+        groupIds.map(async (groupId) => {
+          const res = await fetch(
+            `${BASE_URL}/loans/groups/${groupId}/review-queue?reviewerId=${encodeURIComponent(adminId)}`
+          );
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body?.success) {
+            throw new Error(body?.error || 'Could not load the review queue.');
+          }
+          return body.data as Loan[];
+        })
+      );
+      setReviewQueue(lists.reduce((all, list) => all.concat(list), [] as Loan[]));
+      setReviewQueueError(null);
+    } catch (err: any) {
+      console.error('Error fetching review queue:', err);
+      setReviewQueueError(err.message || 'Could not load the review queue.');
+    }
+  }, []);
+
   const fetchLoans = useCallback(async (adminId: string) => {
     try {
       const groupRes = await fetch(`${BASE_URL}/groups/groupadmin/${adminId}`);
@@ -182,6 +238,9 @@ export default function LoanManagementScreen() {
         throw new Error('Failed to fetch groups for admin.');
       }
       const groupsData: Group[] = await groupRes.json();
+
+      // Loans the AI has assessed that are waiting for this admin's decision
+      await fetchReviewQueue(adminId, groupsData.map(g => g.id));
       const allMemberIds = groupsData.flatMap(group => group.members?.map(member => member.id) || []);
 
       const loanRes = await fetch(`${BASE_URL}/loans`);
@@ -210,7 +269,7 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
     } finally {
       setLoadingHistorical(false);
     }
-  }, []);
+  }, [fetchReviewQueue]);
 
   // NEW: Calculate ML Analytics from group admin's loans only
   const calculateGroupMLAnalytics = (loans: Loan[]): MLAnalytics => {
@@ -343,6 +402,55 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
     }
   }, [allLoans, loadingHistorical, fetchMLAnalytics]);
 
+  const openReview = (loan: Loan, decision: 'APPROVE' | 'DECLINE') => {
+    setReviewTarget(loan);
+    setReviewDecision(decision);
+    setReviewReason('');
+    setReviewError(null);
+    setReviewNotice(null);
+  };
+
+  const submitReview = async () => {
+    if (!reviewTarget || !groupAdminId) return;
+
+    if (disagreesWithAi(reviewTarget, reviewDecision) && reviewReason.trim().length < 5) {
+      setReviewError('Please give a reason (at least 5 characters). It is saved in the audit log.');
+      return;
+    }
+
+    setReviewSubmitting(true);
+    setReviewError(null);
+    try {
+      const res = await fetch(`${BASE_URL}/loans/${reviewTarget.id}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewerId: groupAdminId,
+          decision: reviewDecision,
+          reason: reviewReason.trim(),
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) {
+        throw new Error(body?.error || `Could not save your decision (${res.status}).`);
+      }
+
+      const who = `${reviewTarget.member?.firstName || ''} ${reviewTarget.member?.lastName || ''}`.trim();
+      setReviewNotice(
+        reviewDecision === 'APPROVE'
+          ? `✅ Loan for ${who} approved.`
+          : `❌ Loan for ${who} declined.`
+      );
+      setReviewTarget(null);
+      setReviewReason('');
+      await fetchLoans(groupAdminId);
+    } catch (err: any) {
+      setReviewError(err.message || 'Could not save your decision. Please try again.');
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
   const handleOpenPayModal = (loan: Loan) => {
     setLoanToPay(loan);
     setPaymentAmount('');
@@ -374,8 +482,8 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
 
       if (res.ok) {
         const updatedLoan = await res.json();
-        Alert.alert('Success', `Payment of KES ${amount.toLocaleString()} recorded successfully.`);
         setIsPayModalVisible(false);
+        showAlert('Success', `Payment of KES ${amount.toLocaleString()} recorded successfully.`);
         setLoanToPay(null);
 
         setHistoricalLoans(prevLoans =>
@@ -416,6 +524,20 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
       } else {
         filtered = filtered.filter(loan => !loan.isMlApproved);
       }
+    }
+
+    // Apply search
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(loan => {
+        const name = `${loan.member?.firstName || ''} ${loan.member?.lastName || ''}`.toLowerCase();
+        return (
+          name.includes(q) ||
+          (loan.reason || '').toLowerCase().includes(q) ||
+          statusLabel(loan.status).toLowerCase().includes(q) ||
+          String(loan.amount).includes(q)
+        );
+      });
     }
 
     return filtered;
@@ -531,8 +653,9 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
           loan.status === 'APPROVED' && styles.statusApproved,
           loan.status === 'REJECTED' && styles.statusRejected,
           loan.status === 'PAID' && styles.statusPaid,
+          loan.status === 'PENDING_ADMIN_REVIEW' && styles.statusReview,
         ]}>
-          {loan.status}
+          {statusLabel(loan.status)}
         </Text>
         {loan.isMlApproved && loan.mlRiskLevel && (
           <Text style={[styles.riskText, { color: getRiskColor(loan.mlRiskLevel) }]}>
@@ -605,27 +728,117 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
     );
   };
 
+  const renderReviewCard = (loan: Loan) => {
+  const rec = normalizeRec(loan.mlRecommendation);
+  const recColor = aiApproves(loan)
+    ? (rec.includes('CAUTION') ? '#F59E0B' : '#10B981')
+    : aiRejects(loan) ? '#EF4444' : '#64748B';
+  const recLabel = rec ? rec.replace(/_/g, ' ') : 'NO AI DECISION';
+  const aiMeta = [
+    loan.mlConfidenceScore != null ? `${Math.round(Number(loan.mlConfidenceScore) * 100)}%` : null,
+    loan.mlRiskLevel ? `${loan.mlRiskLevel.replace(/_/g, ' ')} risk` : null,
+  ].filter(Boolean).join(' · ');
+
+  return (
+    <View key={loan.id} style={[styles.reviewCard, isDesktop && styles.reviewCardDesktop]}>
+      <View style={styles.reviewCardHeader}>
+        <Text style={styles.reviewMember} numberOfLines={1}>
+          {loan.member?.firstName} {loan.member?.lastName}
+        </Text>
+        <Text style={styles.reviewAmount}>KES {Number(loan.amount).toLocaleString()}</Text>
+      </View>
+
+      <Text style={styles.reviewMeta} numberOfLines={2}>
+        {loan.interestRate}% · Due {new Date(loan.dueDate).toLocaleDateString()}
+        {loan.guarantor ? ` · Guarantor: ${loan.guarantor.firstName} ${loan.guarantor.lastName}` : ''}
+        {loan.reason ? ` · “${loan.reason}”` : ''}
+      </Text>
+
+      <View style={[styles.reviewAiBox, { borderLeftColor: recColor }]}>
+        <View style={styles.reviewAiRow}>
+          <Text style={[styles.reviewAiRec, { color: recColor }]}>🤖 {recLabel}</Text>
+          {!!aiMeta && <Text style={styles.reviewAiMeta}>{aiMeta}</Text>}
+        </View>
+        {aiRejects(loan) && (
+          <Text style={styles.reviewAiWarn}>AI recommends rejecting. You can uphold or overturn.</Text>
+        )}
+        {!!loan.mlDecisionReasoning && (
+          <TouchableOpacity onPress={() => showMLReasoning(loan)}>
+            <Text style={styles.reviewAiReasoning} numberOfLines={1}>
+              {loan.mlDecisionReasoning} <Text style={styles.reviewAiLink}>More →</Text>
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      <View style={styles.reviewButtons}>
+        <TouchableOpacity
+          style={[styles.reviewButton, { backgroundColor: '#10B981' }]}
+          onPress={() => openReview(loan, 'APPROVE')}
+        >
+          <Text style={styles.actionButtonText}>✅ Approve</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.reviewButton, { backgroundColor: '#EF4444' }]}
+          onPress={() => openReview(loan, 'DECLINE')}
+        >
+          <Text style={styles.actionButtonText}>❌ Decline</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+};
+
+  const reviewDisagrees = reviewTarget ? disagreesWithAi(reviewTarget, reviewDecision) : false;
+
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
-      <View style={styles.headerContainer}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <Text style={styles.backButtonText}>←</Text>
-        </TouchableOpacity>
-        <View style={styles.headerContent}>
-          <Text style={styles.headerTitle}>Loan Management</Text>
-          <Text style={styles.headerSubtitle}>AI-Powered Decision Support</Text>
-        </View>
-        
-
-        
-<TouchableOpacity 
-  style={[styles.analyticsButton, { backgroundColor: '#8B5CF6', marginLeft: 8 }]}
-  onPress={() => router.push('/(groupadmin)/decision-logs')}
+            {/* Header: phone only, desktop header comes from the layout */}
+      {/* Header: phone only — same blue style as other groupadmin screens */}
+{/* Header: phone only — same blue style as other groupadmin screens */}
+{!isDesktop && (
+  <View style={styles.headerContainer}>
+    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+      <Text style={styles.logoText}>
+        MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+      </Text>
+    </View>
+    <TouchableOpacity
+  onPress={() => router.push('/(groupadmin)/dashboard')}
+  hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+  style={{ paddingHorizontal: 8, paddingVertical: 6 }}
 >
-  <Text style={styles.analyticsButtonText}>📋 Logs</Text>
+  <Text style={styles.backToHome}>← Home</Text>
 </TouchableOpacity>
-      </View>
+  </View>
+)}
+
+{/* Title + Logs row: phone only, below the header */}
+{!isDesktop && (
+  <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 12 }}>
+    <Text style={{ flex: 1, fontSize: 18, fontWeight: '700', color: '#1E293B' }}>Loan Management</Text>
+    <TouchableOpacity
+      style={[styles.analyticsButton, { backgroundColor: '#8B5CF6' }]}
+      onPress={() => router.push('/(groupadmin)/decision-logs')}
+    >
+      <Text style={styles.analyticsButtonText}>📋 Logs</Text>
+    </TouchableOpacity>
+  </View>
+)}
+
+            {isDesktop && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 12 }}>
+          <Text style={{ flex: 1, fontSize: 18, fontWeight: '700', color: '#1E293B' }}>Loan Management</Text>
+          <TouchableOpacity
+            style={[styles.analyticsButton, { backgroundColor: '#8B5CF6' }]}
+            onPress={() => router.push('/(groupadmin)/decision-logs')}
+          >
+            <Text style={styles.analyticsButtonText}>📋 Logs</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <ScrollView 
         contentContainerStyle={styles.scrollContent}
@@ -633,18 +846,72 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
       >
-        <View style={styles.mainContent}>
+        <View style={[styles.mainContent, isDesktop && styles.mainContentDesktop]}>
           
+
+          {/* ⏳ Awaiting your review (human in the loop) */}
+          <View style={styles.sectionHeader}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.sectionTitle}>Awaiting Your Review</Text>
+              <Text style={styles.sectionSubtitle}>
+                The AI has assessed these loans. Nothing is approved or declined until you decide.
+              </Text>
+            </View>
+            <View style={[styles.sectionBadge, reviewQueue.length > 0 && { backgroundColor: '#F59E0B' }]}>
+              <Text style={styles.sectionBadgeText}>{reviewQueue.length}</Text>
+            </View>
+          </View>
+
+          {!!reviewNotice && (
+            <View style={styles.reviewNotice}>
+              <Text style={styles.reviewNoticeText}>{reviewNotice}</Text>
+            </View>
+          )}
+          {!!reviewQueueError && (
+            <View style={styles.reviewErrorBox}>
+              <Text style={styles.reviewErrorText}>{reviewQueueError}</Text>
+              <TouchableOpacity onPress={() => groupAdminId && fetchLoans(groupAdminId)}>
+                <Text style={styles.reviewAiLink}>Try again</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+          {!reviewQueueError && reviewQueue.length === 0 && (
+            <Text style={styles.reviewEmpty}>No loans are waiting for your decision.</Text>
+          )}
+          <View style={styles.reviewList}>
+  {reviewQueue.map(renderReviewCard)}
+</View>
 
           {/* Loan History Section with Filters */}
           <View style={styles.sectionHeader}>
             <View>
-              <Text style={styles.sectionTitle}>📊 Loan Portfolio</Text>
+              <Text style={styles.sectionTitle}>Loan Portfolio</Text>
               <Text style={styles.sectionSubtitle}>All processed loans in your group</Text>
             </View>
             <View style={styles.sectionBadge}>
               <Text style={styles.sectionBadgeText}>{getFilteredLoans().length}</Text>
             </View>
+          </View>
+
+          {/* Search */}
+          <View style={styles.searchBar}>
+            <Text style={styles.searchIcon}>🔍</Text>
+            <TextInput
+              style={styles.searchInput}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search by member, reason, status or amount"
+              placeholderTextColor="#94A3B8"
+              returnKeyType="search"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity
+                onPress={() => setSearchQuery('')}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Text style={styles.searchClear}>✕</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           {/* Filter Controls */}
@@ -709,20 +976,52 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
             <View style={styles.emptyState}>
               <Text style={styles.emptyEmoji}>📊</Text>
               <Text style={styles.emptyMessage}>No loans match your filters</Text>
-              <Text style={styles.emptySubtext}>Try changing filter criteria</Text>
+              <Text style={styles.emptySubtext}>Try a different search or filter</Text>
             </View>
           ) : (
-            <View style={styles.tableContainer}>
-              <View style={styles.tableHeader}>
-                <Text style={[styles.tableHeaderText, { flex: 2 }]}>Member</Text>
-                <Text style={[styles.tableHeaderText, { flex: 1.5 }]}>Amount</Text>
-                <Text style={[styles.tableHeaderText, { flex: 1 }]}>Paid</Text>
-                <Text style={[styles.tableHeaderText, { flex: 1.5 }]}>Outstanding</Text>
-                <Text style={[styles.tableHeaderText, { flex: 1.5 }]}>Status</Text>
-                <Text style={[styles.tableHeaderText, { flex: 2 }]}>Reason</Text>
-                <Text style={[styles.tableHeaderText, { flex: 1.5 }]}>Actions</Text>
-              </View>
-              {getFilteredLoans().map(renderHistoricalLoanRow)}
+                        <View style={styles.loanList}>
+              {getFilteredLoans().map((loan) => (
+                <View key={loan.id} style={styles.loanRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.loanName} numberOfLines={1}>
+                      {loan.member?.firstName} {loan.member?.lastName}{loan.isMlApproved ? ' 🤖' : ''}
+                    </Text>
+                    <Text style={styles.loanMeta} numberOfLines={1}>
+                      KES {loan.amount.toLocaleString()} · Paid {(loan.totalPaid ?? 0).toLocaleString()} · Left {loan.outstandingBalance.toLocaleString()}
+                    </Text>
+                    <Text style={styles.loanMeta} numberOfLines={1}>{loan.reason}</Text>
+                  </View>
+                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                    <Text style={[
+                      styles.statusText,
+                      loan.status === 'APPROVED' && styles.statusApproved,
+                      loan.status === 'REJECTED' && styles.statusRejected,
+                      loan.status === 'PAID' && styles.statusPaid,
+                      loan.status === 'PENDING_ADMIN_REVIEW' && styles.statusReview,
+                    ]}>
+                      {statusLabel(loan.status)}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {loan.status === 'APPROVED' && (
+                        <TouchableOpacity style={[styles.smallActionButton, styles.payButton]} onPress={() => handleOpenPayModal(loan)}>
+                          <Text style={styles.smallActionButtonText}>💳 Pay</Text>
+                        </TouchableOpacity>
+                      )}
+                      <TouchableOpacity
+                        style={[styles.smallActionButton, styles.contributionsButton]}
+                        onPress={() => fetchMemberLoanHistory(loan.member.id, `${loan.member.firstName} ${loan.member.lastName}`)}
+                      >
+                        <Text style={styles.smallActionButtonText}>📋 View</Text>
+                      </TouchableOpacity>
+                      {loan.isMlApproved && loan.mlDecisionReasoning && (
+                        <TouchableOpacity style={[styles.smallActionButton, styles.reasoningAction]} onPress={() => showMLReasoning(loan)}>
+                          <Text style={styles.smallActionButtonText}>💡</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
+                </View>
+              ))}
             </View>
           )}
         </View>
@@ -902,7 +1201,120 @@ const overdueCheckedLoans = checkOverdueLoans(filteredLoans);
         </View>
       </Modal>
 
-      <GroupAdminBottomNav current="none" />
+      {/* Review decision modal */}
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={!!reviewTarget}
+        onRequestClose={() => { if (!reviewSubmitting) setReviewTarget(null); }}
+      >
+        <View style={styles.centeredView}>
+          <View style={[styles.modalView, { width: '95%', maxHeight: '85%' }]}>
+            {reviewTarget && (
+              <ScrollView style={{ width: '100%' }} keyboardShouldPersistTaps="handled">
+                <Text style={styles.modalTitle}>
+                  {reviewDecision === 'APPROVE' ? '✅ Approve this loan?' : 'Decline this loan?'}
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  {reviewTarget.member?.firstName} {reviewTarget.member?.lastName} · KES {Number(reviewTarget.amount).toLocaleString()}
+                </Text>
+
+                <View style={styles.reviewCompare}>
+                  <Text style={styles.reviewCompareLine}>
+                    🤖 AI said: <Text style={{ fontWeight: 'bold' }}>
+                      {normalizeRec(reviewTarget.mlRecommendation).replace(/_/g, ' ') || 'NO AI DECISION'}
+                    </Text>
+                  </Text>
+                  <Text style={styles.reviewCompareLine}>
+                    👤 You are: <Text style={{ fontWeight: 'bold' }}>
+                      {reviewDecision === 'APPROVE' ? 'APPROVING' : 'DECLINING'}
+                    </Text>
+                  </Text>
+                </View>
+
+                {reviewDisagrees && (
+                  <View style={styles.reviewDisagreeBox}>
+                    <Text style={styles.reviewDisagreeText}>
+                      {aiRejects(reviewTarget)
+                        ? 'You are overturning the AI’s rejection. '
+                        : aiApproves(reviewTarget)
+                          ? 'You are overriding the AI’s approval. '
+                          : 'There is no AI decision for this loan. '}
+                      Your reason is required and is saved permanently in the audit log.
+                    </Text>
+                  </View>
+                )}
+
+                <TextInput
+                  style={[styles.textInput, { height: 90, textAlignVertical: 'top' }]}
+                  value={reviewReason}
+                  onChangeText={setReviewReason}
+                  placeholder={reviewDisagrees ? 'Reason (required)' : 'Reason (optional)'}
+                  multiline
+                  maxLength={1000}
+                  editable={!reviewSubmitting}
+                />
+
+                {!!reviewError && <Text style={styles.reviewErrorText}>{reviewError}</Text>}
+
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                  <TouchableOpacity
+                    style={[
+                      styles.modalButton,
+                      {
+                        flex: 1,
+                        width: undefined,
+                        marginTop: 0,
+                        backgroundColor: '#10B981',
+                        opacity: reviewSubmitting ? 0.6 : 1,
+                      },
+                    ]}
+                    disabled={reviewSubmitting}
+                    onPress={submitReview}
+                  >
+                    {reviewSubmitting ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.actionButtonText}>
+                        {reviewDecision === 'APPROVE' ? 'Confirm approval' : 'Confirm decline'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.modalButton,
+                      {
+                        flex: 1,
+                        width: undefined,
+                        marginTop: 0,
+                        backgroundColor: '#EF4444',
+                      },
+                    ]}
+                    disabled={reviewSubmitting}
+                    onPress={() => setReviewTarget(null)}
+                  >
+                    <Text style={styles.actionButtonText}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+            <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.centeredView}>
+          <View style={[styles.modalView, { maxWidth: 380 }]}>
+            <Text style={styles.modalTitle}>{popup?.title}</Text>
+            <Text style={[styles.modalText, { marginBottom: 16 }]}>{popup?.message}</Text>
+            <TouchableOpacity style={[styles.modalButton, { backgroundColor: '#1976D2' }]} onPress={() => setPopup(null)}>
+              <Text style={styles.actionButtonText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <GroupAdminBottomNav current="loan-management" />
     </SafeAreaView>
   );
 }
@@ -912,15 +1324,12 @@ const styles = StyleSheet.create({
   headerContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 20,
-    backgroundColor: '#FFFFFF',
+    justifyContent: 'space-between',        // add this
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    backgroundColor: '#BBDEFB',             // was '#FFFFFF'
     borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
+    borderBottomColor: '#90CAF9',           // was '#E2E8F0'
   },
   backButton: {
     paddingRight: 15,
@@ -934,9 +1343,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   headerTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
+    fontSize: 18,
+    fontWeight: '700',
     color: '#1E293B',
+    letterSpacing: 0.3,
   },
   headerSubtitle: {
     fontSize: 14,
@@ -1157,6 +1567,22 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 12,
   },
+  // Search
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 22,
+    paddingHorizontal: 14,
+    height: 44,
+    marginBottom: 12,
+  },
+  searchIcon: { fontSize: 14, marginRight: 8 },
+  searchInput: { flex: 1, fontSize: 14, color: '#1E293B' },
+  searchClear: { fontSize: 14, color: '#94A3B8', fontWeight: 'bold' },
+
   // Filter Styles
   filterContainer: {
     marginBottom: 15,
@@ -1452,4 +1878,94 @@ const styles = StyleSheet.create({
   fontWeight: 'bold',
   textAlign: 'center',
 },
+  statusReview: {
+    color: '#F59E0B',
+  },
+  reviewList: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 10 },
+reviewCard: {
+  width: '100%',
+  backgroundColor: '#FFFFFF',
+  borderRadius: 12,
+  padding: 12,
+  borderWidth: 1,
+  borderColor: '#FDE68A',
+  elevation: 2,
+},
+  reviewCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  reviewMember: { fontSize: 15, fontWeight: 'bold', color: '#1E293B', flex: 1, paddingRight: 8 },
+reviewAmount: { fontSize: 15, fontWeight: 'bold', color: '#059669' },
+reviewMeta: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  reviewReason: { fontSize: 13, color: '#374151', fontStyle: 'italic', marginTop: 8 },
+  reviewAiBox: {
+  backgroundColor: '#F8FAFC',
+  borderRadius: 8,
+  borderLeftWidth: 3,
+  paddingVertical: 6,
+  paddingHorizontal: 10,
+  marginTop: 8,
+},
+reviewAiRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+reviewAiRec: { fontSize: 14, fontWeight: 'bold' },
+reviewAiMeta: { fontSize: 11, color: '#475569' },
+reviewAiWarn: { fontSize: 11, color: '#B91C1C', marginTop: 4 },
+reviewAiReasoning: { fontSize: 11, color: '#475569', marginTop: 4 },
+reviewAiLink: { fontSize: 11, color: '#2563EB', fontWeight: '600' },
+reviewButtons: { flexDirection: 'row', marginTop: 8, gap: 8 },
+reviewButton: {
+  flex: 1,
+  paddingVertical: 8,
+  borderRadius: 8,
+  alignItems: 'center',
+},
+  reviewNotice: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 12,
+  },
+  reviewNoticeText: { color: '#047857', fontWeight: '600' },
+  reviewErrorBox: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 12,
+  },
+  reviewErrorText: { color: '#B91C1C', fontSize: 13, marginBottom: 8 },
+  reviewEmpty: {
+    fontSize: 14,
+    color: '#64748B',
+    textAlign: 'center',
+    paddingVertical: 14,
+    marginBottom: 10,
+  },
+  reviewCompare: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 10,
+  },
+  reviewCompareLine: { fontSize: 14, color: '#1E293B', marginBottom: 4 },
+  reviewDisagreeBox: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 6,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  reviewDisagreeText: { fontSize: 13, color: '#92400E', lineHeight: 18 },
+  logo: { width: 35, height: 35, resizeMode: 'contain', marginRight: 8 },
+  logoText: { fontSize: 20, fontWeight: 'bold', color: '#000' },
+  backToHome: { color: '#1565C0', fontWeight: 'bold', fontSize: 14 },
+    mainContentDesktop: { width: '100%', maxWidth: 1100, alignSelf: 'center' },
+  reviewCardDesktop: { width: 'auto', flexBasis: '48%', flexGrow: 1 },
+
+  loanList: { marginBottom: 20 },
+  loanRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFFFFF', borderRadius: 10, padding: 10, marginBottom: 6, elevation: 1 },
+  loanName: { fontSize: 13, fontWeight: 'bold', color: '#1E293B' },
+  loanMeta: { fontSize: 11, color: '#64748B', marginTop: 1 },
 });

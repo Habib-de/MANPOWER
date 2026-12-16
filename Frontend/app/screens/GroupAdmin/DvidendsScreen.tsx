@@ -12,20 +12,14 @@ import {
   Platform,
   Modal,
   Image,
+  useWindowDimensions, 
 } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    Alert.alert(title, message, [{ text: 'OK', onPress: onOk }]);
-  }
-};
+
 
 interface DividendDeclaration {
   id: string;
@@ -52,6 +46,8 @@ interface Group {
 }
 
 export default function AdminDividendsScreen() {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;  
   const [declarations, setDeclarations] = useState<DividendDeclaration[]>([]);
   const [pendingDividends, setPendingDividends] = useState<MemberDividend[]>([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -62,6 +58,102 @@ export default function AdminDividendsScreen() {
   const [groupId, setGroupId] = useState<string | null>(null);
   const [groupName, setGroupName] = useState('');
   const [adminName, setAdminName] = useState('');
+    const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) => setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
+
+  const [payTarget, setPayTarget] = useState<MemberDividend | null>(null);
+  const [payRef, setPayRef] = useState('');
+  const confirmPayment = () => {
+    if (!payTarget || !payRef.trim()) return;
+    const target = payTarget;
+    const ref = payRef.trim();
+    setPayTarget(null);
+    setPayRef('');
+    processPayment(target.id, ref);
+  };
+
+    const [editTarget, setEditTarget] = useState<DividendDeclaration | null>(null);
+  const [editYear, setEditYear] = useState('');
+  const [editRate, setEditRate] = useState('');
+  const [editError, setEditError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<DividendDeclaration | null>(null);
+
+  const readError = async (res: Response) => {
+    const text = await res.text();
+    try {
+      return JSON.parse(text).error || text;
+    } catch {
+      return text;
+    }
+  };
+
+  const refreshAll = async () => {
+    if (!groupId) return;
+    const decRes = await fetch(`${BASE_URL}/dividends/declarations?groupId=${groupId}`);
+    if (decRes.ok) setDeclarations(await decRes.json());
+    const pendRes = await fetch(`${BASE_URL}/dividends/pending-payments?groupId=${groupId}`);
+    if (pendRes.ok) setPendingDividends(await pendRes.json());
+  };
+
+  const openEdit = (dec: DividendDeclaration) => {
+    setEditError('');
+    setEditYear(dec.financialYear);
+    setEditRate(String(dec.percentageRate));
+    setEditTarget(dec);
+  };
+
+  const saveEdit = async () => {
+    if (!editTarget || !groupId) return;
+    if (!editYear.trim() || !editRate.trim()) {
+      setEditError('Please fill all fields');
+      return;
+    }
+    try {
+      const res = await fetch(`${BASE_URL}/dividends/declarations/${editTarget.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          financialYear: editYear.trim(),
+          percentageRate: parseFloat(editRate),
+          groupId,
+        }),
+      });
+      if (res.ok) {
+        setEditTarget(null);
+        await refreshAll();
+        showAlert('Success', 'Declaration updated');
+      } else {
+        setEditError(await readError(res));
+      }
+    } catch {
+      setEditError('Connection failed');
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || !groupId) return;
+    const target = deleteTarget;
+    setDeleteTarget(null);
+    try {
+      const res = await fetch(
+        `${BASE_URL}/dividends/declarations/${target.id}?groupId=${groupId}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok) {
+        await refreshAll();
+        showAlert('Success', `Declaration ${target.financialYear} deleted`);
+      } else {
+        showAlert('Error', await readError(res));
+      }
+    } catch {
+      showAlert('Error', 'Connection failed');
+    }
+  };
 
   const fetchGroupName = async (groupId: string) => {
     try {
@@ -168,18 +260,15 @@ export default function AdminDividendsScreen() {
       });
 
       if (res.ok) {
-        showAlert('Success', 'Dividend declaration created for your group');
-        setShowCreateModal(false);
-        setFinancialYear('');
-        setPercentageRate('');
-        // Refresh declarations after creating
-        if (groupId) {
-          const declarationsRes = await fetch(`${BASE_URL}/dividends/declarations?groupId=${groupId}`);
-          if (declarationsRes.ok) {
-            const declarationsData = await declarationsRes.json();
-            setDeclarations(declarationsData);
-          }
+        const declarationsRes = await fetch(`${BASE_URL}/dividends/declarations?groupId=${groupId}`);
+        if (declarationsRes.ok) {
+          setDeclarations(await declarationsRes.json());
         }
+        showAlert('Success', 'Dividend declaration created for your group', () => {
+          setShowCreateModal(false);
+          setFinancialYear('');
+          setPercentageRate('');
+        });
       } else {
         const errorText = await res.text();
         showAlert('Error', `Failed to create declaration: ${errorText}`);
@@ -260,25 +349,30 @@ export default function AdminDividendsScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.headerContainer}>
-        <View style={styles.logoContainer}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.groupNameHeader}>
-            {groupName || 'MANPOWER'}
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoContainer}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.groupNameHeader}>
+              {groupName || 'MANPOWER'}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+            <Text style={styles.backButtonText}>Back</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <Text style={styles.backButtonText}>Back</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
-      <ScrollView style={styles.scrollContainer}>
+      
+
+      <ScrollView style={styles.scrollContainer} contentContainerStyle={isDesktop && styles.contentDesktop}>
         <TouchableOpacity style={styles.createBtn} onPress={() => setShowCreateModal(true)}>
           <Text style={styles.createBtnText}>+ New Dividend Declaration</Text>
         </TouchableOpacity>
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>📢 Dividend Declarations</Text>
+          <Text style={styles.sectionTitle}>Dividend Declarations</Text>
           {declarations.map((dec) => (
             <View key={dec.id} style={styles.declarationCard}>
               <View style={styles.declarationHeader}>
@@ -303,6 +397,17 @@ export default function AdminDividendsScreen() {
                   <Text style={styles.approveBtnText}>✓ Approve & Calculate Dividends</Text>
                 </TouchableOpacity>
               )}
+
+              <View style={styles.cardActions}>
+                {dec.status === 'DRAFT' && (
+                  <TouchableOpacity style={[styles.actionBtn, styles.editBtn]} onPress={() => openEdit(dec)}>
+                    <Text style={styles.actionBtnText}>✏️ Edit</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={[styles.actionBtn, styles.deleteBtn]} onPress={() => setDeleteTarget(dec)}>
+                  <Text style={styles.actionBtnText}>🗑️ Delete</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           ))}
           {declarations.length === 0 && (
@@ -311,40 +416,21 @@ export default function AdminDividendsScreen() {
         </View>
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>💰 Pending Dividend Payments</Text>
+          <Text style={styles.sectionTitle}>Pending Dividend Payments</Text>
           {pendingDividends.map((div) => (
             <View key={div.id} style={styles.paymentCard}>
               <Text style={styles.memberName}>{div.memberName}</Text>
               <Text style={styles.paymentAmount}>KES {div.dividendAmount.toLocaleString()}</Text>
               <Text style={styles.sharesText}>Shares: KES {div.sharesAmount.toLocaleString()}</Text>
-              <View style={styles.paymentRow}>
-                <TextInput
-                  placeholder="M-PESA/Bank Ref"
-                  style={styles.refInput}
-                  onSubmitEditing={(e) => processPayment(div.id, e.nativeEvent.text)}
-                />
-                <TouchableOpacity 
-                  style={styles.payBtn}
-                  onPress={() => {
-                    if (Platform.OS === 'web') {
-                      const ref = window.prompt('Enter payment reference:');
-                      if (ref) processPayment(div.id, ref);
-                    } else {
-                      Alert.alert('Process Payment', 'Enter payment reference:', [
-                        { text: 'Cancel', style: 'cancel' },
-                        {
-                          text: 'OK',
-                          onPress: (ref) => {
-                            if (ref) processPayment(div.id, ref);
-                          }
-                        }
-                      ]);
-                    }
-                  }}
-                >
-                  <Text style={styles.payBtnText}>Mark Paid</Text>
-                </TouchableOpacity>
-              </View>
+                            <TouchableOpacity
+                style={styles.payBtn}
+                onPress={() => {
+                  setPayRef('');
+                  setPayTarget(div);
+                }}
+              >
+                <Text style={styles.payBtnText}>Mark Paid</Text>
+              </TouchableOpacity>
             </View>
           ))}
           {pendingDividends.length === 0 && (
@@ -376,6 +462,101 @@ export default function AdminDividendsScreen() {
             </TouchableOpacity>
             <TouchableOpacity onPress={() => setShowCreateModal(false)}>
               <Text style={styles.cancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+            <Modal visible={!!payTarget} transparent animationType="fade" onRequestClose={() => setPayTarget(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Mark as paid</Text>
+            <Text style={styles.popupMessage}>
+              {payTarget?.memberName} · KES {payTarget?.dividendAmount.toLocaleString()}
+            </Text>
+            <TextInput
+              placeholder="M-PESA / Bank reference"
+              value={payRef}
+              onChangeText={setPayRef}
+              style={styles.input}
+              autoFocus
+              onSubmitEditing={confirmPayment}
+            />
+            <View style={styles.popupRow}>
+              <TouchableOpacity style={[styles.popupBtn, styles.popupBtnGhost]} onPress={() => setPayTarget(null)}>
+                <Text style={styles.popupBtnGhostText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.popupBtn, !payRef.trim() && styles.popupBtnDisabled]}
+                onPress={confirmPayment}
+                disabled={!payRef.trim()}
+              >
+                <Text style={styles.popupBtnText}>Confirm</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={!!editTarget} transparent animationType="fade" onRequestClose={() => setEditTarget(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Edit Declaration</Text>
+            <TextInput
+              placeholder="Financial Year (e.g., 2024)"
+              value={editYear}
+              onChangeText={setEditYear}
+              style={styles.input}
+              keyboardType="numeric"
+            />
+            <TextInput
+              placeholder="Percentage Rate (e.g., 5.0)"
+              value={editRate}
+              onChangeText={setEditRate}
+              style={styles.input}
+              keyboardType="numeric"
+            />
+            {!!editError && <Text style={styles.errorText}>{editError}</Text>}
+            <View style={styles.popupRow}>
+              <TouchableOpacity style={[styles.popupBtn, styles.popupBtnGhost]} onPress={() => setEditTarget(null)}>
+                <Text style={styles.popupBtnGhostText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.popupBtn} onPress={saveEdit}>
+                <Text style={styles.popupBtnText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={!!deleteTarget} transparent animationType="fade" onRequestClose={() => setDeleteTarget(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Delete declaration?</Text>
+            <Text style={styles.popupMessage}>
+              {deleteTarget?.financialYear} · {deleteTarget?.percentageRate}%
+              {deleteTarget?.status === 'APPROVED'
+                ? '\n\nThis will also remove the dividends calculated for members. This cannot be undone.'
+                : '\n\nThis cannot be undone.'}
+            </Text>
+            <View style={styles.popupRow}>
+              <TouchableOpacity style={[styles.popupBtn, styles.popupBtnGhost]} onPress={() => setDeleteTarget(null)}>
+                <Text style={styles.popupBtnGhostText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.popupBtn, styles.popupBtnDanger]} onPress={confirmDelete}>
+                <Text style={styles.popupBtnText}>Delete</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.submitBtn} onPress={closePopup}>
+              <Text style={styles.submitBtnText}>OK</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -428,14 +609,30 @@ const styles = StyleSheet.create({
   sharesText: { fontSize: 12, color: '#666', marginBottom: 10 },
   paymentRow: { flexDirection: 'row', gap: 10 },
   refInput: { flex: 1, borderWidth: 1, borderColor: '#ccc', padding: 10, borderRadius: 8 },
-  payBtn: { backgroundColor: '#4CAF50', paddingHorizontal: 20, paddingVertical: 10, borderRadius: 8, justifyContent: 'center' },
+  payBtn: { backgroundColor: '#4CAF50', paddingHorizontal: 20, paddingVertical: 10, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   payBtnText: { color: '#FFF', fontWeight: 'bold' },
   emptyText: { textAlign: 'center', color: '#666', marginTop: 20 },
   modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.5)' },
-  modalCard: { backgroundColor: '#FFF', borderRadius: 10, width: '85%', padding: 20 },
+    modalCard: { backgroundColor: '#FFF', borderRadius: 10, width: '85%', maxWidth: 380, padding: 20 },
+  
   modalTitle: { fontSize: 20, fontWeight: 'bold', color: '#333', marginBottom: 20, textAlign: 'center' },
   input: { borderWidth: 1, borderColor: '#ccc', padding: 12, borderRadius: 8, marginBottom: 15 },
   submitBtn: { backgroundColor: '#2196F3', padding: 12, borderRadius: 8, alignItems: 'center', marginBottom: 10 },
   submitBtnText: { color: '#FFF', fontWeight: 'bold' },
   cancelText: { textAlign: 'center', color: '#D32F2F', marginTop: 10 },
+    popupMessage: { fontSize: 14, color: '#333', textAlign: 'center', marginBottom: 16 },
+  popupRow: { flexDirection: 'row', gap: 10 },
+  popupBtn: { flex: 1, backgroundColor: '#4CAF50', padding: 12, borderRadius: 8, alignItems: 'center' },
+  popupBtnGhost: { backgroundColor: '#EEEEEE' },
+  popupBtnDisabled: { backgroundColor: '#A5D6A7' },
+  popupBtnText: { color: '#FFF', fontWeight: 'bold' },
+  popupBtnGhostText: { color: '#333', fontWeight: 'bold' },
+  contentDesktop: { width: '100%', maxWidth: 900, alignSelf: 'center' },
+    cardActions: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  actionBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+  editBtn: { backgroundColor: '#2196F3' },
+  deleteBtn: { backgroundColor: '#E53935' },
+  actionBtnText: { color: '#FFF', fontWeight: 'bold', fontSize: 13 },
+  popupBtnDanger: { backgroundColor: '#E53935' },
+  errorText: { color: '#D32F2F', fontSize: 13, textAlign: 'center', marginBottom: 12 },
 });

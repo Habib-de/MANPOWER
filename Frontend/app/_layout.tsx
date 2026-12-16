@@ -9,6 +9,9 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { useColorScheme } from '@/hooks/useColorScheme';
+import { installAuthFetch, setUnauthorizedHandler } from '../utils/api';
+
+installAuthFetch(); // adds the login token to every call to your API
 
 type UserRole = 'Member' | 'SuperAdmin' | 'GroupAdmin';
 
@@ -76,12 +79,17 @@ export default function Layout(): React.JSX.Element {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    setUnauthorizedHandler(() => setUserRole(null));
+  }, []);
+
+  useEffect(() => {
     const loadUser = async () => {
       try {
         const role = await AsyncStorage.getItem('userRole');
-        if (role === 'Member' || role === 'SuperAdmin' || role === 'GroupAdmin') {
+        const token = await AsyncStorage.getItem('token');
+        if (token && (role === 'Member' || role === 'SuperAdmin' || role === 'GroupAdmin')) {
           setUserRole(role);
-        }
+        }'GroupAdmin';
       } catch (e) {
         console.error('Failed to load user role from storage', e);
       } finally {

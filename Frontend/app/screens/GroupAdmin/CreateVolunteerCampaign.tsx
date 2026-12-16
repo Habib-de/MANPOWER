@@ -10,28 +10,18 @@ import {
   ActivityIndicator,
   Image,
   RefreshControl,
+  Modal,
   Platform,
+  useWindowDimensions,   
 } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Picker } from '@react-native-picker/picker';
 import { Ionicons } from '@expo/vector-icons';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// Helper function for alerts
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+
 
 // ========== INTERFACES ==========
 interface VolunteerCampaign {
@@ -83,6 +73,8 @@ interface MemberCache {
 type FilterType = 'all' | 'active' | 'closed' | 'completed';
 
 export default function VolunteerCampaignsScreen() {
+    const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;   
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -105,7 +97,17 @@ export default function VolunteerCampaignsScreen() {
   const [campaigns, setCampaigns] = useState<VolunteerCampaign[]>([]);
   const [filteredCampaigns, setFilteredCampaigns] = useState<VolunteerCampaign[]>([]);
   const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
-    const [showCreateForm, setShowCreateForm] = useState(false);
+  const [menuCampaign, setMenuCampaign] = useState<VolunteerCampaign | null>(null);
+  const [showCreateForm, setShowCreateForm] = useState(false);
+
+  // Popup modal (replaces window.alert / Alert.alert)
+  const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) => setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
   
   // Filter states
   const [filterType, setFilterType] = useState<FilterType>('all');
@@ -367,7 +369,7 @@ export default function VolunteerCampaignsScreen() {
 
       if (response.ok) {
         showAlert('Success', 'Campaign created successfully!', () => {
-          // Reset form
+          setShowCreateForm(false);
           setCampaignName('');
           setDescription('');
           setTargetAmount('');
@@ -524,21 +526,23 @@ export default function VolunteerCampaignsScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image 
-            source={require('../../../assets/images/logo.png')} 
-            style={styles.logo} 
-          />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image 
+              source={require('../../../assets/images/logo.png')} 
+              style={styles.logo} 
+            />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.back()}>
+            <Text style={styles.backToHome}>← Back</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Text style={styles.backToHome}>← Back</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       <ScrollView 
         contentContainerStyle={styles.container}
@@ -546,26 +550,28 @@ export default function VolunteerCampaignsScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
       >
-        <Text style={styles.title}>Volunteer Campaigns</Text>
-        <Text style={styles.subtitle}>{groupName}</Text>
+        <View style={styles.titleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title} numberOfLines={1}>Volunteer Campaigns</Text>
+            {!!groupName && <Text style={styles.subtitle} numberOfLines={1}>{groupName}</Text>}
+          </View>
 
-                {/* CREATE CAMPAIGN SECTION - COLLAPSIBLE */}
-        <View style={styles.formCard}>
-                    <TouchableOpacity
+          <TouchableOpacity
             style={styles.createToggleButton}
             onPress={() => setShowCreateForm(!showCreateForm)}
             activeOpacity={0.85}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Ionicons name={showCreateForm ? "remove-circle" : "add-circle"} size={20} color="#1565C0" />
-              <Text style={styles.createToggleText}>
-                {showCreateForm ? 'Cancel' : 'Create New Campaign'}
-              </Text>
-            </View>
-            <Ionicons name={showCreateForm ? "chevron-up" : "chevron-down"} size={20} color="#1565C0" />
+            <Ionicons name={showCreateForm ? 'close-circle' : 'add-circle'} size={18} color="#1565C0" />
+            <Text style={styles.createToggleText}>
+              {showCreateForm ? 'Cancel' : isDesktop ? 'Create New Campaign' : 'New'}
+            </Text>
           </TouchableOpacity>
+        </View>
 
-          {showCreateForm && (
+        {/* CREATE CAMPAIGN FORM */}
+        {showCreateForm && (
+        <View style={styles.formCard}>
+          {true && (
             <View style={styles.formBody}>
               <Text style={styles.label}>Campaign Name *</Text>
               <TextInput
@@ -617,7 +623,7 @@ export default function VolunteerCampaignsScreen() {
                 onChangeText={setEndDate}
               />
 
-              {startDate && endDate && (
+              {!!startDate && !!endDate && (
                 <View style={styles.durationPreview}>
                   <Text style={styles.durationText}>
                     📅 Duration: {calculateDays()} days
@@ -644,87 +650,68 @@ export default function VolunteerCampaignsScreen() {
             </View>
           )}
         </View>
+        )}
 
-        {/* STATS SUMMARY CARDS */}
-        <View style={styles.statsGrid}>
-          <View style={styles.statCard}>
+                {/* STATS */}
+        <View style={styles.statsCard}>
+          <View style={styles.statCol}>
             <Text style={styles.statValue}>{filteredCampaigns.length}</Text>
-            <Text style={styles.statLabel}>Total Campaigns</Text>
+            <Text style={styles.statLabel}>Campaigns</Text>
           </View>
-          <View style={styles.statCard}>
+          <View style={[styles.statCol, styles.statDivider]}>
             <Text style={styles.statValue}>{stats.activeCount}</Text>
             <Text style={styles.statLabel}>Active</Text>
           </View>
-          <View style={styles.statCard}>
-            <Text style={styles.statValue}>KES {stats.totalRaised.toLocaleString()}</Text>
-            <Text style={styles.statLabel}>Total Raised</Text>
+          <View style={[styles.statCol, styles.statDivider]}>
+            <Text style={styles.statValue} numberOfLines={1} adjustsFontSizeToFit>
+              {stats.totalRaised.toLocaleString()}
+            </Text>
+            <Text style={styles.statLabel}>Raised (KES)</Text>
           </View>
         </View>
 
-        {/* CAMPAIGN HISTORY SECTION */}
+                {/* CAMPAIGN HISTORY SECTION */}
         <View style={styles.historySection}>
           <View style={styles.historyHeader}>
-            <Text style={styles.historyTitle}>Campaign History</Text>
-            <Text style={styles.filterSummary}>{getFilterSummary()}</Text>
-          </View>
-
-          {/* Filter Controls */}
-          <View style={styles.filterContainer}>
-            <Text style={styles.filterLabel}>Quick Filters:</Text>
-            <View style={styles.filterButtons}>
-              {(['all', 'active', 'closed', 'completed'] as FilterType[]).map((type) => (
-                <TouchableOpacity
-                  key={type}
-                  style={[
-                    styles.filterButton,
-                    filterType === type && styles.filterButtonActive
-                  ]}
-                  onPress={() => setFilterType(type)}
-                >
-                  <Text style={[
-                    styles.filterButtonText,
-                    filterType === type && styles.filterButtonTextActive
-                  ]}>
-                    {type.charAt(0).toUpperCase() + type.slice(1)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            {/* Month/Year Filters */}
-            <View style={styles.monthYearFilterContainer}>
-              <Text style={styles.filterLabel}>Filter by date:</Text>
-              <View style={styles.pickerRow}>
-                <Picker
-                  selectedValue={selectedMonth}
-                  onValueChange={setSelectedMonth}
-                  style={styles.monthPicker}
-                >
-                  <Picker.Item label="All Months" value="" />
-                  {months.map(month => (
-                    <Picker.Item key={month.value} label={month.label} value={month.value} />
-                  ))}
-                </Picker>
-                
-                <Picker
-                  selectedValue={selectedYear}
-                  onValueChange={setSelectedYear}
-                  style={styles.yearPicker}
-                >
-                  <Picker.Item label="All Years" value="" />
-                  {years.map(year => (
-                    <Picker.Item key={year} label={year} value={year} />
-                  ))}
-                </Picker>
-              </View>
-            </View>
-
-            {/* Reset Filter */}
-            {(filterType !== 'all' || selectedMonth || selectedYear) && (
-              <TouchableOpacity style={styles.resetButton} onPress={resetFilters}>
-                <Text style={styles.resetButtonText}>Reset Filters</Text>
+            <Text style={styles.historyTitle}>Campaigns</Text>
+            {(filterType !== 'all' || !!selectedMonth || !!selectedYear) && (
+              <TouchableOpacity onPress={resetFilters}>
+                <Text style={styles.resetButtonText}>Reset</Text>
               </TouchableOpacity>
             )}
+          </View>
+
+          <View style={styles.chipRow}>
+            {(['all', 'active', 'closed', 'completed'] as FilterType[]).map((type) => (
+              <TouchableOpacity
+                key={type}
+                style={[styles.filterButton, filterType === type && styles.filterButtonActive]}
+                onPress={() => setFilterType(type)}
+              >
+                <Text style={[styles.filterButtonText, filterType === type && styles.filterButtonTextActive]}>
+                  {type.charAt(0).toUpperCase() + type.slice(1)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <View style={styles.pickerRow}>
+            <View style={styles.pickerBox}>
+              <Picker selectedValue={selectedMonth} onValueChange={setSelectedMonth} style={styles.picker}>
+                <Picker.Item label="All months" value="" />
+                {months.map((m) => (
+                  <Picker.Item key={m.value} label={m.label} value={m.value} />
+                ))}
+              </Picker>
+            </View>
+            <View style={styles.pickerBox}>
+              <Picker selectedValue={selectedYear} onValueChange={setSelectedYear} style={styles.picker}>
+                <Picker.Item label="All years" value="" />
+                {years.map((y) => (
+                  <Picker.Item key={y} label={y} value={y} />
+                ))}
+              </Picker>
+            </View>
           </View>
 
           {/* Campaigns List */}
@@ -734,7 +721,7 @@ export default function VolunteerCampaignsScreen() {
             <View style={styles.emptyState}>
               <Text style={styles.emptyIcon}>📭</Text>
               <Text style={styles.emptyText}>No campaigns found</Text>
-              {(filterType !== 'all' || selectedMonth || selectedYear) && (
+              {(filterType !== 'all' || !!selectedMonth || !!selectedYear) && (
                 <TouchableOpacity onPress={resetFilters}>
                   <Text style={styles.resetFilterText}>Clear filters</Text>
                 </TouchableOpacity>
@@ -743,119 +730,85 @@ export default function VolunteerCampaignsScreen() {
           ) : (
             filteredCampaigns.map((campaign) => (
               <View key={campaign.id} style={styles.campaignContainer}>
-                {/* Campaign Card */}
-                <TouchableOpacity
-                  style={styles.campaignCard}
-                  onPress={() => toggleCampaign(campaign.id)}
-                  activeOpacity={0.7}
-                >
-                  <View style={styles.campaignHeader}>
-                    <View style={styles.campaignTitleContainer}>
-                      <Text style={styles.campaignName}>{campaign.campaignName}</Text>
-                      <Text style={styles.campaignDate}>
-                        {formatDate(campaign.startDate)} - {formatDate(campaign.endDate)}
+                <View style={styles.campaignCard}>
+                  <View style={styles.cardTopRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.campaignName} numberOfLines={1}>{campaign.campaignName}</Text>
+                      <Text style={styles.raisedAmount}>
+                        KES {campaign.raisedAmount.toLocaleString()}
+                        <Text style={styles.targetAmount}>
+                          {campaign.targetAmount ? `  of ${campaign.targetAmount.toLocaleString()}` : ''}
+                          {'  ·  '}
+                          {campaign.progress > 0 && campaign.progress < 1 ? '<1%' : `${Math.round(campaign.progress)}%`}
+                        </Text>
                       </Text>
                     </View>
-                    <View style={[
-                      styles.statusBadge,
-                      { backgroundColor: getStatusColor(campaign.status, campaign.isExpired) + '20' }
-                    ]}>
-                      <Text style={[
-                        styles.statusText,
-                        { color: getStatusColor(campaign.status, campaign.isExpired) }
-                      ]}>
+
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        { backgroundColor: getStatusColor(campaign.status, campaign.isExpired) + '20' },
+                      ]}
+                    >
+                      <Text style={[styles.statusText, { color: getStatusColor(campaign.status, campaign.isExpired) }]}>
                         {getStatusText(campaign)}
                       </Text>
                     </View>
-                  </View>
 
-                  <Text style={styles.campaignDescription} numberOfLines={2}>
-                    {campaign.description}
-                  </Text>
+                    <TouchableOpacity style={styles.moreBtn} onPress={() => setMenuCampaign(campaign)}>
+                      <Ionicons name="ellipsis-horizontal" size={18} color="#555" />
+                    </TouchableOpacity>
 
-                  <View style={styles.progressContainer}>
-                    <View style={styles.progressHeader}>
-                      <Text style={styles.progressLabel}>Progress</Text>
-                      <Text style={styles.progressPercentage}>
-                        {campaign.progress < 0.01 
-                          ? '< 0.01%' 
-                          : campaign.progress < 0.1 
-                            ? campaign.progress.toFixed(2) + '%' 
-                            : campaign.progress.toFixed(1) + '%'}
-                      </Text>
-                    </View>
-                    <View style={styles.progressBarContainer}>
-                      <View 
-                        style={[
-                          styles.progressBar,
-                          { 
-                            width: `${Math.min(campaign.progress, 100)}%`,
-                            backgroundColor: campaign.progress >= 100 ? '#4CAF50' : '#2196F3'
-                          }
-                        ]} 
+                    <TouchableOpacity style={styles.chevronBtn} onPress={() => toggleCampaign(campaign.id)}>
+                      <Ionicons
+                        name={expandedCampaignId === campaign.id ? 'chevron-up' : 'chevron-down'}
+                        size={20}
+                        color="#666"
                       />
-                    </View>
-                    <View style={styles.amountRow}>
-                      <Text style={styles.raisedAmount}>
-                        KES {campaign.raisedAmount.toLocaleString()}
-                      </Text>
-                      <Text style={styles.targetAmount}>
-                        {campaign.targetAmount 
-                          ? `target: KES ${campaign.targetAmount.toLocaleString()}`
-                          : 'no target'}
-                      </Text>
-                    </View>
+                    </TouchableOpacity>
                   </View>
 
-                  {/* 👇 ADD THE BUTTON HERE - RIGHT AFTER progressContainer AND BEFORE campaignFooter */}
+                  {expandedCampaignId === campaign.id && (
+                    <View style={styles.cardDetails}>
+                      <Text style={styles.campaignDate}>
+                        {formatDate(campaign.startDate)} - {formatDate(campaign.endDate)}
+                      </Text>
 
-{campaign.status === 'ACTIVE' && !campaign.isExpired && (
-  <TouchableOpacity
-    style={styles.recordPaymentButton}
-    onPress={() => router.push({
-      pathname: '/(groupadmin)/record-volunteer-payment',
-      params: { 
-        campaignId: campaign.id, 
-        campaignName: campaign.campaignName 
-      }
-    })}
-  >
-    <Ionicons name="cash-outline" size={18} color="#fff" />
-    <Text style={styles.recordPaymentButtonText}>Record Cash Payment</Text>
-  </TouchableOpacity>
-)}
+                      {!!campaign.description && (
+                        <Text style={styles.campaignDescription}>{campaign.description}</Text>
+                      )}
 
-                  <View style={styles.campaignFooter}>
-                    <View style={styles.footerItem}>
-                      <Ionicons name="people-outline" size={14} color="#4CAF50" />
-                      <Text style={styles.footerText}>
-                        {campaign.contributorCount} contributor(s)
-                      </Text>
+                      <View style={styles.progressBarContainer}>
+                        <View
+                          style={[
+                            styles.progressBar,
+                            {
+                              width: `${Math.min(campaign.progress, 100)}%`,
+                              backgroundColor: campaign.progress >= 100 ? '#4CAF50' : '#2196F3',
+                            },
+                          ]}
+                        />
+                      </View>
+
+                      <View style={styles.cardBottomRow}>
+                        <View style={styles.metaItem}>
+                          <Ionicons name="people-outline" size={14} color="#4CAF50" />
+                          <Text style={styles.footerText}>{campaign.contributorCount} contributors</Text>
+                        </View>
+                        <View style={styles.metaItem}>
+                          <Ionicons name="time-outline" size={14} color="#FF9800" />
+                          <Text style={styles.footerText}>
+                            {campaign.isExpired
+                              ? 'Expired'
+                              : campaign.status === 'ACTIVE'
+                                ? `${campaign.daysRemaining} day${campaign.daysRemaining === 1 ? '' : 's'} left`
+                                : 'Closed'}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
-                    <View style={styles.footerDivider} />
-                    <View style={styles.footerItem}>
-                      <Ionicons name="time-outline" size={14} color="#FF9800" />
-                      <Text style={styles.footerText}>
-                        {campaign.isExpired 
-                          ? 'Expired' 
-                          : campaign.status === 'ACTIVE'
-                            ? `${campaign.daysRemaining} days left`
-                            : 'Closed'}
-                      </Text>
-                    </View>
-                    <View style={styles.footerDivider} />
-                    <View style={styles.footerItem}>
-                      <Ionicons 
-                        name={expandedCampaignId === campaign.id ? "chevron-up" : "chevron-down"} 
-                        size={16} 
-                        color="#4CAF50" 
-                      />
-                      <Text style={styles.footerText}>
-                        {expandedCampaignId === campaign.id ? 'Hide' : 'View'} contributions
-                      </Text>
-                    </View>
-                  </View>
-                </TouchableOpacity>
+                  )}
+                </View>
 
                 {/* Expanded Contributions Section */}
                 {expandedCampaignId === campaign.id && (
@@ -870,9 +823,7 @@ export default function VolunteerCampaignsScreen() {
                     </View>
 
                     {!campaign.contributions || campaign.contributions.length === 0 ? (
-                      <Text style={styles.noContributionsText}>
-                        No contributions yet
-                      </Text>
+                      <Text style={styles.noContributionsText}>No contributions yet</Text>
                     ) : (
                       campaign.contributions.map((contribution, index) => (
                         <View key={contribution.id || index} style={styles.contributionRow}>
@@ -888,7 +839,7 @@ export default function VolunteerCampaignsScreen() {
                             <Text style={styles.contributionAmountText}>
                               KES {contribution.amount.toLocaleString()}
                             </Text>
-                            {contribution.description && (
+                            {!!contribution.description && (
                               <Text style={styles.contributionDesc} numberOfLines={1}>
                                 {contribution.description}
                               </Text>
@@ -903,26 +854,52 @@ export default function VolunteerCampaignsScreen() {
             ))
           )}
         </View>
-
-        {/* Info Box */}
-        <View style={styles.infoBox}>
-          <Ionicons name="information-circle-outline" size={16} color="#4CAF50" />
-          <Text style={styles.infoText}>
-            • Tap on a campaign to view individual contributions{'\n'}
-            • Active campaigns are open for contributions{'\n'}
-            • Admin can monitor all member contributions
-          </Text>
-        </View>
       </ScrollView>
+
+      <Modal visible={!!menuCampaign} transparent animationType="fade" onRequestClose={() => setMenuCampaign(null)}>
+        <TouchableOpacity style={styles.popupOverlay} activeOpacity={1} onPress={() => setMenuCampaign(null)}>
+          <View style={styles.menuCard}>
+            <Text style={styles.menuTitle} numberOfLines={1}>{menuCampaign?.campaignName}</Text>
+
+            {menuCampaign?.status === 'ACTIVE' && !menuCampaign?.isExpired ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  const c = menuCampaign;
+                  setMenuCampaign(null);
+                  router.push({
+                    pathname: '/(groupadmin)/record-volunteer-payment',
+                    params: { campaignId: c.id, campaignName: c.campaignName },
+                  });
+                }}
+              >
+                <Ionicons name="cash-outline" size={20} color="#4CAF50" />
+                <Text style={styles.menuItemText}>Record cash payment</Text>
+              </TouchableOpacity>
+            ) : (
+              <Text style={styles.menuEmpty}>This campaign is closed. No actions available.</Text>
+            )}
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtnFull} onPress={closePopup}>
+              <Text style={styles.popupBtnText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: { 
-    flex: 1, 
-    backgroundColor: '#E3F2FD' 
-  },
+  safeArea: { flex: 1, backgroundColor: '#E3F2FD' },
   headerContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -933,423 +910,214 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#90CAF9',
   },
-  logo: { 
-    width: 35, 
-    height: 35, 
-    resizeMode: 'contain', 
-    marginRight: 8 
-  },
-  logoText: { 
-    fontSize: 20, 
-    fontWeight: 'bold', 
-    color: '#000' 
-  },
-  backToHome: { 
-    color: '#1565C0', 
-    fontWeight: 'bold', 
-    fontSize: 14 
-  },
-  container: { 
-    padding: 16, 
-    paddingBottom: 100 
-  },
-  title: { 
-    fontSize: 24, 
-    fontWeight: 'bold', 
-    color: '#1565C0',
-    textAlign: 'center',
-    marginTop: 8,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: '#666',
-    textAlign: 'center',
-    marginBottom: 20,
-    marginTop: 4,
-  },
-  // Form Styles
-  formCard: {
+  logo: { width: 35, height: 35, resizeMode: 'contain', marginRight: 8 },
+  logoText: { fontSize: 20, fontWeight: 'bold', color: '#000' },
+  backToHome: { color: '#1565C0', fontWeight: 'bold', fontSize: 14 },
+  container: { padding: 16, paddingBottom: 100 },
+  title: { fontSize: 20, fontWeight: 'bold', color: '#1565C0', textAlign: 'left' },
+  subtitle: { fontSize: 12, color: '#666', textAlign: 'left', marginTop: 1 },
+
+  // Create form
+    formCard: {
     backgroundColor: '#fff',
-    padding: 20,
+    padding: 14,
+    borderRadius: 12,
+    marginBottom: 12,
+    elevation: 1,
+  },
+    createToggleButton: {
+    backgroundColor: '#E3F2FD',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 10,
-    marginBottom: 20,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
+    borderWidth: 1,
+    borderColor: '#BBDEFB',
   },
-  sectionTitle: { 
-    fontSize: 18, 
-    fontWeight: 'bold', 
-    color: '#333', 
-    marginBottom: 20,
-    borderBottomWidth: 2,
-    borderBottomColor: '#E3F2FD',
-    paddingBottom: 10,
-  },
-  label: { 
-    fontWeight: 'bold', 
-    marginBottom: 8, 
-    color: '#333',
-    fontSize: 15,
-  },
+  createToggleText: { color: '#1565C0', fontWeight: '700', fontSize: 15, marginLeft: 8 },
+  formBody: { marginTop: 14 },
+  label: { fontWeight: 'bold', marginBottom: 6, color: '#333', fontSize: 14 },
   input: {
     backgroundColor: '#f9f9f9',
     borderRadius: 8,
-    padding: 12,
-    marginBottom: 20,
+    padding: 11,
+    marginBottom: 14,
     borderColor: '#ddd',
     borderWidth: 1,
-    fontSize: 16,
+    fontSize: 15,
     color: '#333',
   },
-  textArea: {
-    minHeight: 80,
-    textAlignVertical: 'top',
-  },
-  durationPreview: {
-    backgroundColor: '#E8F5E9',
-    padding: 12,
-    borderRadius: 6,
-    marginBottom: 20,
-  },
-  durationText: {
-    fontSize: 14,
-    color: '#2E7D32',
-    fontWeight: '600',
-    textAlign: 'center',
-  },
+  textArea: { minHeight: 80, textAlignVertical: 'top' },
+  durationPreview: { backgroundColor: '#E8F5E9', padding: 10, borderRadius: 6, marginBottom: 14 },
+  durationText: { fontSize: 14, color: '#2E7D32', fontWeight: '600', textAlign: 'center' },
   createButton: {
     backgroundColor: '#2E7D32',
-    padding: 16,
+    padding: 14,
     borderRadius: 10,
     alignItems: 'center',
-    marginTop: 10,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 3,
+    marginTop: 4,
   },
-  disabledButton: {
-    backgroundColor: '#81C784',
-  },
-      createToggleButton: {
-    backgroundColor: '#E3F2FD',         // 👈 Faint blue
+  disabledButton: { backgroundColor: '#81C784' },
+  createButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
+
+  // Stats
+  statsCard: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    borderWidth: 1,                     // 👈 Thin border
-    borderColor: '#BBDEFB',             // 👈 Slightly darker blue border
-  },
-  createToggleText: {
-    color: '#1565C0',                   // 👈 Dark blue text
-    fontWeight: '700',
-    fontSize: 15,
-    marginLeft: 8,
-  },
-  formBody: {
-    marginTop: 16,
-  },
-  createButtonText: { 
-    color: '#fff', 
-    fontWeight: 'bold', 
-    fontSize: 16,
-  },
-  // Stats Grid
-  statsGrid: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-    gap: 8,
-  },
-  statCard: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#fff',
     borderRadius: 12,
-    padding: 12,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    alignItems: 'center',
+    paddingVertical: 10,
+    marginBottom: 12,
+    elevation: 1,
   },
-  statValue: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  statLabel: {
-    fontSize: 11,
-    color: '#666',
-    textAlign: 'center',
-  },
-  // History Section
+  statCol: { flex: 1, alignItems: 'center', paddingHorizontal: 6 },
+  statDivider: { borderLeftWidth: 1, borderLeftColor: '#ECEFF1' },
+  statValue: { fontSize: 18, fontWeight: 'bold', color: '#263238' },
+  statLabel: { fontSize: 11, color: '#78909C', marginTop: 1 },
+
+  // History + filters
   historySection: {
     backgroundColor: '#fff',
-    padding: 15,
-    borderRadius: 10,
-    marginTop: 10,
-    elevation: 2,
+    padding: 12,
+    borderRadius: 12,
+    elevation: 1,
   },
   historyHeader: {
-    borderBottomWidth: 2,
-    borderBottomColor: '#2196F3',
-    marginBottom: 15,
-    paddingBottom: 8,
-  },
-  historyTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#1565C0',
-    textAlign: 'center',
-  },
-  filterSummary: {
-    fontSize: 12,
-    color: '#666',
-    textAlign: 'center',
-    marginTop: 5,
-    fontStyle: 'italic',
-  },
-  // Filter Styles
-  filterContainer: {
-    backgroundColor: '#F8F9FA',
-    padding: 15,
-    borderRadius: 8,
-    marginBottom: 15,
-    borderWidth: 1,
-    borderColor: '#E9ECEF',
-  },
-  filterLabel: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#495057',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 10,
   },
-  filterButtons: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginBottom: 15,
-    gap: 8,
-  },
+  historyTitle: { fontSize: 16, fontWeight: 'bold', color: '#1565C0' },
+  resetButtonText: { fontSize: 13, color: '#F44336', fontWeight: '600' },
+  chipRow: { flexDirection: 'row', gap: 6, marginBottom: 8 },
   filterButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: '#E9ECEF',
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#DEE2E6',
-  },
-  filterButtonActive: {
-    backgroundColor: '#2196F3',
-    borderColor: '#1976D2',
-  },
-  filterButtonText: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#495057',
-  },
-  filterButtonTextActive: {
-    color: '#FFFFFF',
-  },
-  monthYearFilterContainer: {
-    marginTop: 10,
-  },
-  pickerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  monthPicker: {
     flex: 1,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 6,
-  },
-  yearPicker: {
-    flex: 1,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 6,
-  },
-  resetButton: {
-    marginTop: 15,
     alignItems: 'center',
-  },
-  resetButtonText: {
-    fontSize: 14,
-    color: '#F44336',
-    fontWeight: '600',
-  },
-  loader: {
-    marginVertical: 20,
-  },
-  emptyState: {
-    alignItems: 'center',
-    padding: 30,
-  },
-  emptyIcon: {
-    fontSize: 40,
-    marginBottom: 12,
-  },
-  emptyText: {
-    fontSize: 14,
-    color: '#666',
-    marginBottom: 8,
-  },
-  resetFilterText: {
-    fontSize: 13,
-    color: '#2196F3',
-    fontWeight: '600',
-  },
-  // Campaign Container
-  campaignContainer: {
-    marginBottom: 16,
-  },
-  campaignCard: {
-    backgroundColor: '#F5F5F5',
-    padding: 12,
+    paddingVertical: 7,
+    backgroundColor: '#F1F3F4',
     borderRadius: 8,
   },
-  campaignHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 8,
-  },
-  campaignTitleContainer: {
+  filterButtonActive: { backgroundColor: '#E3F2FD', borderWidth: 1, borderColor: '#90CAF9' },
+  filterButtonText: { fontSize: 12, fontWeight: '600', color: '#546E7A' },
+  filterButtonTextActive: { color: '#1565C0' },
+  pickerRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  pickerBox: {
     flex: 1,
-  },
-  campaignName: {
-    fontSize: 15,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 2,
-  },
-  campaignDate: {
-    fontSize: 11,
-    color: '#666',
-  },
-  statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    marginLeft: 8,
-  },
-  statusText: {
-    fontSize: 10,
-    fontWeight: 'bold',
-  },
-  campaignDescription: {
-    fontSize: 13,
-    color: '#555',
-    marginBottom: 12,
-    lineHeight: 18,
-  },
-  progressContainer: {
-    marginBottom: 12,
-  },
-  progressHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  progressLabel: {
-    fontSize: 12,
-    color: '#666',
-  },
-  progressPercentage: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#2196F3',
-  },
-  progressBarContainer: {
-    height: 6,
-    backgroundColor: '#E0E0E0',
-    borderRadius: 3,
+    height: 38,
+    justifyContent: 'center',
+    backgroundColor: '#F8F9FA',
+    borderWidth: 1,
+    borderColor: '#E0E0E0',
+    borderRadius: 8,
     overflow: 'hidden',
   },
-  progressBar: {
-    height: '100%',
-    borderRadius: 3,
+  picker: { height: 38, fontSize: 13 },
+
+  loader: { marginVertical: 20 },
+  emptyState: { alignItems: 'center', padding: 30 },
+  emptyIcon: { fontSize: 40, marginBottom: 12 },
+  emptyText: { fontSize: 14, color: '#666', marginBottom: 8 },
+  resetFilterText: { fontSize: 13, color: '#2196F3', fontWeight: '600' },
+
+  // Campaign card
+  campaignContainer: { marginBottom: 10 },
+  campaignCard: {
+    backgroundColor: '#fff',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E3E8EC',
   },
+  cardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  cardDetails: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#EEF1F3' },
+  moreBtn: {
+    height: 28,
+    width: 32,
+    borderRadius: 8,
+    backgroundColor: '#F1F3F4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chevronBtn: { padding: 2 },
+  menuCard: { width: '85%', maxWidth: 340, backgroundColor: '#fff', borderRadius: 16, paddingVertical: 8 },
+  menuTitle: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#333',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+  },
+  menuItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 14 },
+  menuItemText: { fontSize: 15, color: '#333' },
+  menuEmpty: { fontSize: 13, color: '#78909C', padding: 16, textAlign: 'center' },
+  campaignName: { flex: 1, fontSize: 15, fontWeight: 'bold', color: '#263238' },
+  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
+  statusText: { fontSize: 10, fontWeight: 'bold' },
+  campaignDate: { fontSize: 11, color: '#78909C', marginTop: 2 },
+  campaignDescription: { fontSize: 12, color: '#607D8B', marginTop: 4 },
+  progressBarContainer: {
+    height: 6,
+    backgroundColor: '#E8ECEF',
+    borderRadius: 3,
+    overflow: 'hidden',
+    marginTop: 10,
+  },
+  progressBar: { height: '100%', borderRadius: 3 },
   amountRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
     marginTop: 6,
   },
-  raisedAmount: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
-  targetAmount: {
-    fontSize: 12,
-    color: '#666',
-  },
-  campaignFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#E0E0E0',
-  },
-  footerItem: {
+  raisedAmount: { fontSize: 13, fontWeight: 'bold', color: '#2E7D32' },
+  targetAmount: { fontSize: 12, fontWeight: 'normal', color: '#78909C' },
+  progressPercentage: { fontSize: 12, fontWeight: 'bold', color: '#2196F3' },
+  cardBottomRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
+    gap: 12,
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#EEF1F3',
   },
-  footerIcon: {
-    fontSize: 12,
-    marginRight: 4,
+  metaItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  footerText: { fontSize: 12, color: '#607D8B' },
+  recordPaymentButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#4CAF50',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
   },
-  footerText: {
-    fontSize: 11,
-    color: '#666',
-    marginLeft: 4,
-  },
-  footerDivider: {
-    width: 1,
-    height: '100%',
-    backgroundColor: '#E0E0E0',
-    marginHorizontal: 8,
-  },
-  // Contributions Container
+  recordPaymentButtonText: { color: '#fff', fontWeight: '600', fontSize: 12 },
+
+  // Contributions
   contributionsContainer: {
     backgroundColor: '#F8F9FA',
     borderRadius: 8,
     padding: 12,
-    marginTop: 8,
-    marginHorizontal: 8,
+    marginTop: 6,
+    marginHorizontal: 6,
   },
   contributionsHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
+    marginBottom: 10,
     paddingBottom: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#E0E0E0',
   },
-  contributionsTitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#333',
-  },
-  contributionsTotal: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
+  contributionsTitle: { fontSize: 13, fontWeight: '600', color: '#333' },
+  contributionsTotal: { fontSize: 13, fontWeight: 'bold', color: '#2E7D32' },
   noContributionsText: {
     fontSize: 12,
     color: '#666',
@@ -1365,64 +1133,25 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F0F0F0',
   },
-  contributionInfo: {
-    flex: 1,
-  },
-  contributionMember: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#333',
-    marginBottom: 2,
-  },
-  contributionDate: {
-    fontSize: 10,
-    color: '#666',
-  },
-  contributionAmount: {
-    alignItems: 'flex-end',
-  },
-  contributionAmountText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
-  contributionDesc: {
-    fontSize: 10,
-    color: '#666',
-    marginTop: 2,
-  },
-  // Info Box
-  infoBox: {
-    flexDirection: 'row',
-    backgroundColor: '#E8F5E9',
-    borderRadius: 8,
-    padding: 12,
-    marginTop: 20,
-    marginBottom: 16,
-  },
-  infoText: {
-    flex: 1,
-    fontSize: 11,
-    color: '#2E7D32',
-    lineHeight: 16,
-    marginLeft: 8,
-  },
+  contributionInfo: { flex: 1 },
+  contributionMember: { fontSize: 12, fontWeight: '500', color: '#333', marginBottom: 2 },
+  contributionDate: { fontSize: 10, color: '#666' },
+  contributionAmount: { alignItems: 'flex-end' },
+  contributionAmountText: { fontSize: 12, fontWeight: 'bold', color: '#2E7D32' },
+  contributionDesc: { fontSize: 10, color: '#666', marginTop: 2 },
 
-  recordPaymentButton: {
-  backgroundColor: '#4CAF50',
-  flexDirection: 'row',
-  alignItems: 'center',
-  justifyContent: 'center',
-  paddingVertical: 10,
-  paddingHorizontal: 16,
-  borderRadius: 8,
-  marginTop: 10,
-  marginBottom: 8,
-},
-recordPaymentButtonText: {
-  color: '#fff',
-  fontWeight: '600',
-  fontSize: 14,
-  marginLeft: 8,
-},
+  // Popup modal
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 14, color: '#333', textAlign: 'center', marginBottom: 16, lineHeight: 20 },
+  popupBtnFull: { backgroundColor: '#1976D2', paddingVertical: 11, borderRadius: 8, alignItems: 'center' },
+  popupBtnText: { color: '#FFF', fontWeight: 'bold', fontSize: 14 },
+    titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+  },
 });

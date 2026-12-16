@@ -1,4 +1,4 @@
-import React, { useContext, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,17 +10,19 @@ import {
   ActivityIndicator,
   Alert,
   RefreshControl,
-  Dimensions,
   Modal,
+  Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AuthContext } from '../../../app/_layout';
 import MemberBottomNav from '../../components/MemberBottomNav';
 import { Ionicons } from '@expo/vector-icons';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
+
+// 👉 Route of your My Contributions screen. Change this if your file name is different.
+const CONTRIBUTE_ROUTE = '/(member)/mycontributions';
 
 // ========== INTERFACES ==========
 interface VolunteerCampaign {
@@ -46,9 +48,9 @@ interface VolunteerCampaign {
 interface VolunteerContribution {
   id: string;
   memberId?: string;
-  member?: { 
-    id: string; 
-    firstName: string; 
+  member?: {
+    id: string;
+    firstName: string;
     lastName: string;
     email?: string;
   };
@@ -72,54 +74,35 @@ interface MemberCache {
 type FilterType = 'all' | 'active' | 'closed' | 'completed';
 
 function VolunteerContributionsScreen() {
-  const { setUserRole } = useContext(AuthContext)!;
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 768;
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [memberId, setMemberId] = useState<string>('');
   const [groupId, setGroupId] = useState<string>('');
   const [groupName, setGroupName] = useState<string>('');
   const [memberCache, setMemberCache] = useState<MemberCache>({});
-  
+
   // ========== STATE FOR CAMPAIGNS ==========
   const [campaigns, setCampaigns] = useState<VolunteerCampaign[]>([]);
   const [filteredCampaigns, setFilteredCampaigns] = useState<VolunteerCampaign[]>([]);
-  const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
-  
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+
   // Filter states
   const [filterType, setFilterType] = useState<FilterType>('all');
   const [showFilterModal, setShowFilterModal] = useState(false);
-  
-  // Available months and years
+
   const [availableYears, setAvailableYears] = useState<string[]>([]);
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
-  
+
   const ALL_MONTHS = [
     'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December'
+    'July', 'August', 'September', 'October', 'November', 'December',
   ];
 
-  const toggleDarkMode = () => {
-    setIsDarkMode(!isDarkMode);
-  };
-
-  const handleLogout = async () => {
-    try {
-      await AsyncStorage.multiRemove([
-        'userToken', 'userId', 'userEmail', 'userFirstName',
-        'userLastName', 'userRole', 'userStatus', 'userTenantId',
-        'userGroupId', 'userPhoneNumber', 'userJoinDate', 'userCreatedBy',
-        'userModifiedBy', 'userCreatedOn', 'userModifiedOn',
-        'memberCache'
-      ]);
-      setUserRole(null);
-      router.replace('/(auth)');
-    } catch (error) {
-      console.error('Logout failed:', error);
-      Alert.alert('Error', 'Failed to log out.');
-    }
-  };
+  const goContribute = () => router.push(CONTRIBUTE_ROUTE as any);
 
   const fetchMemberData = async () => {
     try {
@@ -133,23 +116,15 @@ function VolunteerContributionsScreen() {
       if (storedGroupId) setGroupId(storedGroupId);
       if (storedGroupName) setGroupName(storedGroupName);
 
-      // Load member cache
       const cacheStr = await AsyncStorage.getItem('memberCache');
       if (cacheStr) {
         setMemberCache(JSON.parse(cacheStr));
-      } else {
-        // Initialize cache with current user
-        if (storedId && storedFirstName && storedLastName) {
-          const initialCache: MemberCache = {
-            [storedId]: {
-              id: storedId,
-              firstName: storedFirstName,
-              lastName: storedLastName,
-            }
-          };
-          setMemberCache(initialCache);
-          await AsyncStorage.setItem('memberCache', JSON.stringify(initialCache));
-        }
+      } else if (storedId && storedFirstName && storedLastName) {
+        const initialCache: MemberCache = {
+          [storedId]: { id: storedId, firstName: storedFirstName, lastName: storedLastName },
+        };
+        setMemberCache(initialCache);
+        await AsyncStorage.setItem('memberCache', JSON.stringify(initialCache));
       }
     } catch (error) {
       console.error('Error fetching member data:', error);
@@ -157,36 +132,24 @@ function VolunteerContributionsScreen() {
   };
 
   // ========== Helper function to get member name ==========
-  const getMemberName = async (memberId: string) => {
-    // Check cache first
-    if (memberCache[memberId]) {
-      return memberCache[memberId];
-    }
+  const getMemberName = async (mId: string) => {
+    if (memberCache[mId]) return memberCache[mId];
 
-    // Check if it's the current user
     const currentUserId = await AsyncStorage.getItem('userId');
-    if (currentUserId === memberId) {
+    if (currentUserId === mId) {
       const firstName = await AsyncStorage.getItem('userFirstName');
       const lastName = await AsyncStorage.getItem('userLastName');
       if (firstName && lastName) {
-        const member = {
-          id: memberId,
-          firstName,
-          lastName,
-        };
-        
-        // Update cache
-        const updatedCache = { ...memberCache, [memberId]: member };
+        const member = { id: mId, firstName, lastName };
+        const updatedCache = { ...memberCache, [mId]: member };
         setMemberCache(updatedCache);
         await AsyncStorage.setItem('memberCache', JSON.stringify(updatedCache));
-        
         return member;
       }
     }
 
-    // If not in cache, try to fetch from API
     try {
-      const response = await fetch(`${BASE_URL}/members/${memberId}`);
+      const response = await fetch(`${BASE_URL}/members/${mId}`);
       if (response.ok) {
         const memberData = await response.json();
         const member = {
@@ -194,19 +157,15 @@ function VolunteerContributionsScreen() {
           firstName: memberData.firstName || 'Unknown',
           lastName: memberData.lastName || 'Member',
         };
-        
-        // Update cache
-        const updatedCache = { ...memberCache, [memberId]: member };
+        const updatedCache = { ...memberCache, [mId]: member };
         setMemberCache(updatedCache);
         await AsyncStorage.setItem('memberCache', JSON.stringify(updatedCache));
-        
         return member;
       }
     } catch (error) {
-      console.error(`Error fetching member ${memberId}:`, error);
+      console.error(`Error fetching member ${mId}:`, error);
     }
 
-    // Fallback to extracting from description
     return null;
   };
 
@@ -214,52 +173,40 @@ function VolunteerContributionsScreen() {
   const fetchVolunteerCampaigns = async () => {
     try {
       if (!groupId) {
-        console.log('No group ID found');
         setLoading(false);
         return;
       }
 
-      // 1. Fetch all campaigns for the group
       const campaignsResponse = await fetch(`${BASE_URL}/volunteer-campaigns/group/${groupId}`);
-      
-      if (!campaignsResponse.ok) {
-        throw new Error('Failed to fetch campaigns');
-      }
+      if (!campaignsResponse.ok) throw new Error('Failed to fetch campaigns');
 
       const allCampaigns: VolunteerCampaign[] = await campaignsResponse.json();
-      
-      // 2. For each campaign, fetch its contributions and enhance with member names
+
       const campaignsWithContributions = await Promise.all(
         allCampaigns.map(async (campaign) => {
           try {
             const contributionsResponse = await fetch(
               `${BASE_URL}/volunteer-contributions/campaign/${campaign.id}`
             );
-            
+
             if (contributionsResponse.ok) {
               const contributions = await contributionsResponse.json();
-              
-              // Enhance contributions with member names
+
               const enhancedContributions = await Promise.all(
                 contributions.map(async (c: any) => {
-                  // Try to get member name from cache/API
                   const member = await getMemberName(c.memberId);
-                  
+
                   if (member) {
                     return {
                       ...c,
-                      member: {
-                        id: c.memberId,
-                        firstName: member.firstName,
-                        lastName: member.lastName,
-                      }
+                      member: { id: c.memberId, firstName: member.firstName, lastName: member.lastName },
                     };
                   }
-                  
+
                   // Fallback: extract from description
                   let firstName = 'Unknown';
                   let lastName = 'Member';
-                  
+
                   if (c.description) {
                     const match = c.description.match(/volunteer_([^\s|]+)/);
                     if (match && match[1]) {
@@ -273,40 +220,25 @@ function VolunteerContributionsScreen() {
                       }
                     }
                   }
-                  
-                  return {
-                    ...c,
-                    member: {
-                      id: c.memberId,
-                      firstName: firstName,
-                      lastName: lastName,
-                    }
-                  };
+
+                  return { ...c, member: { id: c.memberId, firstName, lastName } };
                 })
               );
-              
-              // MANUALLY CALCULATE STATS FROM CONTRIBUTIONS
+
               const totalRaised = enhancedContributions.reduce((sum: number, c: any) => sum + (c.amount || 0), 0);
-              
-              // Get unique contributors
-              const uniqueContributors = new Set(
-                enhancedContributions.map((c: any) => c.memberId)
-              ).size;
-              
+              const uniqueContributors = new Set(enhancedContributions.map((c: any) => c.memberId)).size;
               const totalContributions = enhancedContributions.length;
-              
-              // Calculate progress percentage
               const progress = campaign.targetAmount && campaign.targetAmount > 0
                 ? (totalRaised / campaign.targetAmount) * 100
                 : 0;
-              
-              return { 
-                ...campaign, 
+
+              return {
+                ...campaign,
                 contributions: enhancedContributions,
                 raisedAmount: totalRaised,
                 contributorCount: uniqueContributors,
-                totalContributions: totalContributions,
-                progress: progress
+                totalContributions,
+                progress,
               };
             }
           } catch (error) {
@@ -316,17 +248,13 @@ function VolunteerContributionsScreen() {
         })
       );
 
-      // Sort by created date (newest first)
-      campaignsWithContributions.sort((a, b) => 
-        new Date(b.createdOn).getTime() - new Date(a.createdOn).getTime()
+      campaignsWithContributions.sort(
+        (a, b) => new Date(b.createdOn).getTime() - new Date(a.createdOn).getTime()
       );
 
       setCampaigns(campaignsWithContributions);
       setFilteredCampaigns(campaignsWithContributions);
-      
-      // Extract available years
       extractAvailableYears(campaignsWithContributions);
-      
     } catch (error) {
       console.error('Error fetching volunteer campaigns:', error);
       Alert.alert('Error', 'Failed to load volunteer campaigns.');
@@ -336,57 +264,49 @@ function VolunteerContributionsScreen() {
     }
   };
 
-  const extractAvailableYears = (campaigns: VolunteerCampaign[]) => {
+  const extractAvailableYears = (list: VolunteerCampaign[]) => {
     const yearsSet = new Set<string>();
-    const currentYear = new Date().getFullYear().toString();
-    yearsSet.add(currentYear);
-    
-    campaigns.forEach(campaign => {
+    yearsSet.add(new Date().getFullYear().toString());
+
+    list.forEach((campaign) => {
       try {
         const date = new Date(campaign.startDate);
-        if (!isNaN(date.getTime())) {
-          yearsSet.add(date.getFullYear().toString());
-        }
+        if (!isNaN(date.getTime())) yearsSet.add(date.getFullYear().toString());
       } catch (error) {
         console.error('Error parsing date:', error);
       }
     });
-    
-    const yearsArray = Array.from(yearsSet).sort((a, b) => parseInt(b) - parseInt(a));
-    setAvailableYears(yearsArray);
+
+    setAvailableYears(Array.from(yearsSet).sort((a, b) => parseInt(b) - parseInt(a)));
   };
 
   // ========== Apply filters to campaigns ==========
   const applyFilters = () => {
     let filtered = [...campaigns];
 
-    // Filter by status
     switch (filterType) {
       case 'active':
-        filtered = filtered.filter(c => c.status === 'ACTIVE' && !c.isExpired);
+        filtered = filtered.filter((c) => c.status === 'ACTIVE' && !c.isExpired);
         break;
       case 'closed':
-        filtered = filtered.filter(c => c.status === 'CLOSED' || c.isExpired);
+        filtered = filtered.filter((c) => c.status === 'CLOSED' || c.isExpired);
         break;
       case 'completed':
-        filtered = filtered.filter(c => c.status === 'COMPLETED');
+        filtered = filtered.filter((c) => c.status === 'COMPLETED');
         break;
-      case 'all':
       default:
         break;
     }
 
-    // Filter by date
     if (selectedMonth !== 'all') {
-      filtered = filtered.filter(campaign => {
+      filtered = filtered.filter((campaign) => {
         const date = new Date(campaign.startDate);
-        const month = date.toLocaleString('en-US', { month: 'long' });
-        return month === selectedMonth;
+        return date.toLocaleString('en-US', { month: 'long' }) === selectedMonth;
       });
     }
 
     if (selectedYear !== 'all') {
-      filtered = filtered.filter(campaign => {
+      filtered = filtered.filter((campaign) => {
         const date = new Date(campaign.startDate);
         return date.getFullYear().toString() === selectedYear;
       });
@@ -415,25 +335,18 @@ function VolunteerContributionsScreen() {
   }, []);
 
   useEffect(() => {
-    if (groupId) {
-      fetchVolunteerCampaigns();
-    }
+    if (groupId) fetchVolunteerCampaigns();
   }, [groupId]);
 
   // ========== Helper functions ==========
   const getStatusColor = (status: string, isExpired: boolean) => {
     if (isExpired) return '#FF9800';
     switch (status) {
-      case 'ACTIVE':
-        return '#4CAF50';
-      case 'COMPLETED':
-        return '#2196F3';
-      case 'CLOSED':
-        return '#9E9E9E';
-      case 'CANCELLED':
-        return '#F44336';
-      default:
-        return '#757575';
+      case 'ACTIVE': return '#4CAF50';
+      case 'COMPLETED': return '#2196F3';
+      case 'CLOSED': return '#9E9E9E';
+      case 'CANCELLED': return '#F44336';
+      default: return '#757575';
     }
   };
 
@@ -447,12 +360,7 @@ function VolunteerContributionsScreen() {
 
   const formatDate = (dateString: string) => {
     try {
-      const date = new Date(dateString);
-      return date.toLocaleDateString('en-KE', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric'
-      });
+      return new Date(dateString).toLocaleDateString('en-KE', { day: '2-digit', month: 'short', year: 'numeric' });
     } catch (error) {
       return 'Invalid Date';
     }
@@ -460,501 +368,343 @@ function VolunteerContributionsScreen() {
 
   const formatDateShort = (dateString: string) => {
     try {
-      const date = new Date(dateString);
-      return date.toLocaleDateString('en-KE', {
-        day: '2-digit',
-        month: '2-digit',
-        year: '2-digit'
-      });
+      return new Date(dateString).toLocaleDateString('en-KE', { day: '2-digit', month: '2-digit', year: '2-digit' });
     } catch (error) {
       return '-';
     }
   };
 
+  const formatProgress = (p: number) =>
+    p < 0.01 ? '< 0.01%' : p < 0.1 ? p.toFixed(2) + '%' : p.toFixed(1) + '%';
+
+  const hasActiveFilters = filterType !== 'all' || selectedMonth !== 'all' || selectedYear !== 'all';
+
   const getFilterSummary = () => {
-    let summary = '';
-    if (filterType !== 'all') {
-      summary += `${filterType.charAt(0).toUpperCase() + filterType.slice(1)} campaigns`;
-    } else {
-      summary += 'All campaigns';
-    }
-    
-    if (selectedMonth !== 'all' && selectedYear !== 'all') {
-      summary += ` • ${selectedMonth} ${selectedYear}`;
-    } else if (selectedMonth !== 'all') {
-      summary += ` • Month: ${selectedMonth}`;
-    } else if (selectedYear !== 'all') {
-      summary += ` • Year: ${selectedYear}`;
-    }
-    
+    let summary = filterType !== 'all'
+      ? `${filterType.charAt(0).toUpperCase() + filterType.slice(1)} campaigns`
+      : 'All campaigns';
+
+    if (selectedMonth !== 'all' && selectedYear !== 'all') summary += ` • ${selectedMonth} ${selectedYear}`;
+    else if (selectedMonth !== 'all') summary += ` • Month: ${selectedMonth}`;
+    else if (selectedYear !== 'all') summary += ` • Year: ${selectedYear}`;
+
     return summary;
   };
 
-  const toggleCampaign = (campaignId: string) => {
-    setExpandedCampaignId(expandedCampaignId === campaignId ? null : campaignId);
-  };
+  const selectedCampaign = campaigns.find((c) => c.id === selectedCampaignId) || null;
+  const cardWidth: any = isDesktop ? '32.3%' : '100%';
 
-  const calculateStats = () => {
-    const totalRaised = filteredCampaigns.reduce((sum, c) => sum + c.raisedAmount, 0);
-    const activeCount = filteredCampaigns.filter(c => c.status === 'ACTIVE' && !c.isExpired).length;
-    const completedCount = filteredCampaigns.filter(c => c.status === 'COMPLETED').length;
-    return { totalRaised, activeCount, completedCount };
-  };
-
-  const stats = calculateStats();
+  const totalRaised = filteredCampaigns.reduce((sum, c) => sum + c.raisedAmount, 0);
+  const activeCount = filteredCampaigns.filter((c) => c.status === 'ACTIVE' && !c.isExpired).length;
 
   if (loading) {
     return (
-      <SafeAreaView style={[styles.safeArea, isDarkMode && styles.darkSafeArea]}>
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#4CAF50" />
-          <Text style={[styles.loadingText, isDarkMode && styles.darkLoadingText]}>
-            Loading volunteer campaigns...
-          </Text>
-        </View>
+      <SafeAreaView style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#388E3C" />
+        <Text style={styles.loadingText}>Loading volunteer campaigns...</Text>
       </SafeAreaView>
     );
   }
 
+  const renderFilterChip = (label: string, selected: boolean, onPress: () => void, key?: string) => (
+    <TouchableOpacity
+      key={key || label}
+      style={[styles.filterOption, selected && styles.filterOptionSelected]}
+      onPress={onPress}
+    >
+      <Text style={[styles.filterOptionText, selected && styles.filterOptionTextSelected]}>{label}</Text>
+    </TouchableOpacity>
+  );
+
   return (
-    <SafeAreaView style={[styles.safeArea, isDarkMode && styles.darkSafeArea]}>
-      {/* Header */}
-      <View style={[styles.headerContainer, isDarkMode && styles.darkHeaderContainer]}>
-        <View style={styles.headerLeft}>
+    <SafeAreaView style={styles.container}>
+      {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.header}>
           <View style={styles.logoContainer}>
-            <Image
-              source={require('../../../assets/images/logo.png')}
-              style={styles.logo}
-            />
-            <View style={styles.appTitleContainer}>
-              <Text style={[styles.titleBlack, isDarkMode && styles.darkTitleBlack]}>MAN</Text>
-              <Text style={styles.titleGreen}>POWER</Text>
-            </View>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.brandText}>
+              <Text style={styles.brandMan}>MAN</Text>
+              <Text style={styles.brandPower}>POWER</Text>
+            </Text>
           </View>
-        </View>
-
-        <View style={styles.headerRight}>
-          <TouchableOpacity 
-            style={styles.headerIconButton}
-            onPress={() => router.push('/(member)/dashboard')}
-          >
-            <Ionicons name="home" size={22} color={isDarkMode ? "#90CAF9" : "#4CAF50"} />
-          </TouchableOpacity>
-          <TouchableOpacity 
-            style={styles.headerIconButton}
-            onPress={toggleDarkMode}
-          >
-            <Ionicons 
-              name={isDarkMode ? "sunny" : "moon"} 
-              size={22} 
-              color={isDarkMode ? "#FFD700" : "#4CAF50"} 
-            />
+          <TouchableOpacity style={styles.dashboardButton} onPress={() => router.replace('/(member)/dashboard')}>
+            <Text style={styles.dashboardButtonText}>🏠 Dashboard</Text>
           </TouchableOpacity>
         </View>
-      </View>
+      )}
 
-      <ScrollView 
-        contentContainerStyle={[styles.scrollContent, isDarkMode && styles.darkScrollContent]}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            colors={['#4CAF50']}
-            tintColor={isDarkMode ? '#81C784' : '#4CAF50'}
-          />
-        }
+      <ScrollView
+        style={styles.scrollContainer}
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#388E3C']} />}
       >
-        <View style={styles.mainContent}>
-          {/* Page Header */}
-          <View style={styles.pageHeader}>
-            <Text style={[styles.pageTitle, isDarkMode && styles.darkPageTitle]}>
-              Volunteer Campaigns
-            </Text>
-            <Text style={[styles.pageSubtitle, isDarkMode && styles.darkPageSubtitle]}>
-              {groupName || 'Group'} • {getFilterSummary()}
-            </Text>
+        <View style={[styles.contentContainer, isDesktop && styles.contentDesktop]}>
+          {/* Summary row */}
+          <View style={styles.statRow}>
+            <View style={[styles.statCard, styles.tintGreen, isDesktop ? styles.statThird : styles.statHalf]}>
+              <Text style={styles.statTitle}>Volunteer Campaigns</Text>
+              <Text style={styles.statSub} numberOfLines={1}>{groupName || 'Group'}</Text>
+            </View>
+
+            <View style={[styles.statCard, styles.tintBlue, isDesktop ? styles.statThird : styles.statHalf]}>
+              <Text style={styles.statTitle}>{filteredCampaigns.length} total</Text>
+              <Text style={styles.statSub}>{activeCount} active</Text>
+            </View>
+
+            <View style={[styles.statCard, styles.tintGold, isDesktop ? styles.statThird : styles.statFull]}>
+              <Text style={styles.statSub}>Total Raised</Text>
+              <Text style={styles.statAmount}>KES {totalRaised.toLocaleString()}</Text>
+            </View>
           </View>
 
-          {/* Stats Summary Cards */}
-          <View style={styles.statsGrid}>
-            <View style={[styles.statCard, isDarkMode && styles.darkStatCard]}>
-              <Text style={[styles.statValue, isDarkMode && styles.darkStatValue]}>
-                {filteredCampaigns.length}
-              </Text>
-              <Text style={[styles.statLabel, isDarkMode && styles.darkStatLabel]}>
-                Total Campaigns
-              </Text>
-            </View>
-            <View style={[styles.statCard, isDarkMode && styles.darkStatCard]}>
-              <Text style={[styles.statValue, isDarkMode && styles.darkStatValue]}>
-                {stats.activeCount}
-              </Text>
-              <Text style={[styles.statLabel, isDarkMode && styles.darkStatLabel]}>
-                Active
-              </Text>
-            </View>
-            <View style={[styles.statCard, isDarkMode && styles.darkStatCard]}>
-              <Text style={[styles.statValue, isDarkMode && styles.darkStatValue]}>
-                KES {stats.totalRaised.toLocaleString()}
-              </Text>
-              <Text style={[styles.statLabel, isDarkMode && styles.darkStatLabel]}>
-                Total Raised
-              </Text>
-            </View>
+          {/* Actions: Contribute + Filter */}
+          <View style={styles.actionRow}>
+            <TouchableOpacity style={[styles.contributeBtn, styles.actionFlex]} onPress={goContribute}>
+              <Text style={styles.contributeBtnText}>🤝 Contribute</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.filterButton, styles.actionFlex]} onPress={() => setShowFilterModal(true)}>
+              <Ionicons name="filter" size={14} color="#2E7D32" />
+              <Text style={styles.filterButtonText}>Filter</Text>
+              {hasActiveFilters && <View style={styles.activeFilterIndicator} />}
+            </TouchableOpacity>
           </View>
-          
-          {/* Filter Button */}
-          <TouchableOpacity 
-            style={[styles.filterButton, isDarkMode && styles.darkFilterButton]}
-            onPress={() => setShowFilterModal(true)}
-          >
-            <Ionicons name="filter" size={16} color={isDarkMode ? "#FFFFFF" : "#4CAF50"} />
-            <Text style={[styles.filterButtonText, isDarkMode && styles.darkFilterButtonText]}>
-              Filter Campaigns
-            </Text>
-            {(filterType !== 'all' || selectedMonth !== 'all' || selectedYear !== 'all') && (
-              <View style={styles.activeFilterIndicator} />
-            )}
-          </TouchableOpacity>
+          <Text style={styles.filterSummary} numberOfLines={1}>{getFilterSummary()}</Text>
 
           {/* Campaigns List */}
           {filteredCampaigns.length === 0 ? (
-            <View style={styles.emptyState}>
+            <View style={[styles.glassBox, styles.emptyState]}>
               <Text style={styles.emptyIcon}>📭</Text>
-              <Text style={[styles.emptyTitle, isDarkMode && styles.darkEmptyTitle]}>
-                No Campaigns Found
+              <Text style={styles.emptyTitle}>No Campaigns Found</Text>
+              <Text style={styles.emptyText}>
+                {hasActiveFilters ? 'Try adjusting your filters' : 'No volunteer campaigns have been created yet'}
               </Text>
-              <Text style={[styles.emptyText, isDarkMode && styles.darkEmptyText]}>
-                {filterType !== 'all' || selectedMonth !== 'all' || selectedYear !== 'all'
-                  ? 'Try adjusting your filters'
-                  : 'No volunteer campaigns have been created yet'}
-              </Text>
-              {(filterType !== 'all' || selectedMonth !== 'all' || selectedYear !== 'all') && (
+              {hasActiveFilters && (
                 <TouchableOpacity onPress={resetFilters}>
                   <Text style={styles.resetFilterText}>Clear filters</Text>
                 </TouchableOpacity>
               )}
             </View>
           ) : (
-            filteredCampaigns.map((campaign) => (
-              <View key={campaign.id} style={styles.campaignContainer}>
-                {/* Campaign Card */}
-                <TouchableOpacity
-                  style={[styles.campaignCard, isDarkMode && styles.darkCampaignCard]}
-                  onPress={() => toggleCampaign(campaign.id)}
-                  activeOpacity={0.7}
-                >
-                  <View style={styles.campaignHeader}>
-                    <View style={styles.campaignTitleContainer}>
-                      <Text style={[styles.campaignName, isDarkMode && styles.darkCampaignName]}>
+            <View style={styles.cardGrid}>
+              {filteredCampaigns.map((campaign) => {
+                const statusColor = getStatusColor(campaign.status, campaign.isExpired);
+                return (
+                  <TouchableOpacity
+                    key={campaign.id}
+                    style={[styles.campaignCard, { width: cardWidth }]}
+                    onPress={() => setSelectedCampaignId(campaign.id)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={styles.campaignHeader}>
+                      <Text style={[styles.campaignName, { flex: 1 }]} numberOfLines={1}>
                         {campaign.campaignName}
                       </Text>
-                      <Text style={[styles.campaignDate, isDarkMode && styles.darkCampaignDate]}>
-                        {formatDate(campaign.startDate)} - {formatDate(campaign.endDate)}
-                      </Text>
+                      <View style={[styles.statusBadge, { backgroundColor: statusColor + '20' }]}>
+                        <Text style={[styles.statusText, { color: statusColor }]}>{getStatusText(campaign)}</Text>
+                      </View>
                     </View>
-                    <View style={[
-                      styles.statusBadge,
-                      { backgroundColor: getStatusColor(campaign.status, campaign.isExpired) + '20' }
-                    ]}>
-                      <Text style={[
-                        styles.statusText,
-                        { color: getStatusColor(campaign.status, campaign.isExpired) }
-                      ]}>
-                        {getStatusText(campaign)}
-                      </Text>
-                    </View>
-                  </View>
 
-                  <Text style={[styles.campaignDescription, isDarkMode && styles.darkCampaignDescription]} numberOfLines={2}>
-                    {campaign.description}
-                  </Text>
-
-                  {/* Progress Bar - Updated to show small percentages */}
-                  <View style={styles.progressSection}>
                     <View style={styles.progressHeader}>
-                      <Text style={[styles.progressLabel, isDarkMode && styles.darkProgressLabel]}>
-                        Progress
-                      </Text>
-                      <Text style={[styles.progressPercentage, isDarkMode && styles.darkProgressPercentage]}>
-                        {campaign.progress < 0.01 
-                          ? '< 0.01%' 
-                          : campaign.progress < 0.1 
-                            ? campaign.progress.toFixed(2) + '%' 
-                            : campaign.progress.toFixed(1) + '%'}
+                      <Text style={styles.raisedAmount}>KES {campaign.raisedAmount.toLocaleString()}</Text>
+                      <Text style={styles.targetAmount}>
+                        {campaign.targetAmount ? formatProgress(campaign.progress) : 'no target'}
                       </Text>
                     </View>
                     <View style={styles.progressBarContainer}>
-                      <View 
+                      <View
                         style={[
                           styles.progressBar,
-                          { 
+                          {
                             width: `${Math.min(campaign.progress, 100)}%`,
-                            backgroundColor: campaign.progress >= 100 ? '#4CAF50' : '#2196F3'
-                          }
-                        ]} 
+                            backgroundColor: campaign.progress >= 100 ? '#4CAF50' : '#2196F3',
+                          },
+                        ]}
                       />
                     </View>
-                    <View style={styles.amountRow}>
-                      <Text style={[styles.raisedAmount, isDarkMode && styles.darkRaisedAmount]}>
-                        KES {campaign.raisedAmount.toLocaleString()}
-                      </Text>
-                      <Text style={[styles.targetAmount, isDarkMode && styles.darkTargetAmount]}>
-                        {campaign.targetAmount 
-                          ? `target: KES ${campaign.targetAmount.toLocaleString()}`
-                          : 'no target'}
-                      </Text>
-                    </View>
-                  </View>
 
-                  {/* Campaign Stats Footer */}
-                  <View style={styles.campaignFooter}>
-                    <View style={styles.footerItem}>
-                      <Ionicons name="people-outline" size={14} color={isDarkMode ? "#81C784" : "#4CAF50"} />
-                      <Text style={[styles.footerText, isDarkMode && styles.darkFooterText]}>
-                        {campaign.contributorCount} contributor{campaign.contributorCount !== 1 ? 's' : ''}
-                      </Text>
+                    <View style={styles.campaignFooter}>
+                      <View style={styles.footerItem}>
+                        <Ionicons name="people-outline" size={13} color="#388E3C" />
+                        <Text style={styles.footerText}>{campaign.contributorCount}</Text>
+                      </View>
+                      <View style={styles.footerItem}>
+                        <Ionicons name="time-outline" size={13} color="#FF9800" />
+                        <Text style={styles.footerText}>
+                          {campaign.isExpired ? 'Expired' : campaign.status === 'ACTIVE' ? `${campaign.daysRemaining} days left` : 'Closed'}
+                        </Text>
+                      </View>
                     </View>
-                    <View style={styles.footerDivider} />
-                    <View style={styles.footerItem}>
-                      <Ionicons name="time-outline" size={14} color={isDarkMode ? "#FFB74D" : "#FF9800"} />
-                      <Text style={[styles.footerText, isDarkMode && styles.darkFooterText]}>
-                        {campaign.isExpired 
-                          ? 'Expired' 
-                          : campaign.status === 'ACTIVE'
-                            ? `${campaign.daysRemaining} days left`
-                            : 'Closed'}
-                      </Text>
-                    </View>
-                    <View style={styles.footerDivider} />
-                    <View style={styles.footerItem}>
-                      <Ionicons 
-                        name={expandedCampaignId === campaign.id ? "chevron-up" : "chevron-down"} 
-                        size={16} 
-                        color={isDarkMode ? "#81C784" : "#4CAF50"} 
-                      />
-                      <Text style={[styles.footerText, isDarkMode && styles.darkFooterText]}>
-                        {expandedCampaignId === campaign.id ? 'Hide' : 'View'} contributions
-                      </Text>
-                    </View>
-                  </View>
-                </TouchableOpacity>
-
-                {/* Expanded Contributions - Now showing real names */}
-                {expandedCampaignId === campaign.id && (
-                  <View style={[styles.contributionsContainer, isDarkMode && styles.darkContributionsContainer]}>
-                    <View style={styles.contributionsHeader}>
-                      <Text style={[styles.contributionsTitle, isDarkMode && styles.darkContributionsTitle]}>
-                        Contributions ({campaign.contributions.length})
-                      </Text>
-                      <Text style={[styles.contributionsTotal, isDarkMode && styles.darkContributionsTotal]}>
-                        Total: KES {campaign.contributions.reduce((sum, c) => sum + c.amount, 0).toLocaleString()}
-                      </Text>
-                    </View>
-
-                    {campaign.contributions.length === 0 ? (
-                      <Text style={[styles.noContributionsText, isDarkMode && styles.darkNoContributionsText]}>
-                        No contributions yet
-                      </Text>
-                    ) : (
-                      campaign.contributions.map((contribution, index) => (
-                        <View key={contribution.id || index} style={styles.contributionRow}>
-                          <View style={styles.contributionInfo}>
-                            <Text style={[styles.contributionMember, isDarkMode && styles.darkContributionMember]}>
-                              {contribution.member?.firstName} {contribution.member?.lastName}
-                            </Text>
-                            <Text style={[styles.contributionDate, isDarkMode && styles.darkContributionDate]}>
-                              {formatDateShort(contribution.contributionDate || contribution.createdOn)}
-                            </Text>
-                          </View>
-                          <View style={styles.contributionAmount}>
-                            <Text style={[styles.contributionAmountText, isDarkMode && styles.darkContributionAmountText]}>
-                              KES {contribution.amount.toLocaleString()}
-                            </Text>
-                            {contribution.description ? (
-                              <Text style={[styles.contributionDesc, isDarkMode && styles.darkContributionDesc]} numberOfLines={1}>
-                                {contribution.description}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </View>
-                      ))
-                    )}
-                  </View>
-                )}
-              </View>
-            ))
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           )}
 
           {/* Info Box */}
-          <View style={[styles.infoBox, isDarkMode && styles.darkInfoBox]}>
-            <Ionicons name="information-circle-outline" size={16} color={isDarkMode ? "#81C784" : "#4CAF50"} />
-            <Text style={[styles.infoText, isDarkMode && styles.darkInfoText]}>
-              • Tap on a campaign to view its contributions{'\n'}
+          <View style={[styles.glassBox, { marginTop: 4 }]}>
+            <Text style={styles.infoTitle}>ℹ️ About Volunteer Campaigns</Text>
+            <Text style={styles.infoText}>
+              • Tap a campaign to view its contributions{'\n'}
               • Active campaigns are open for contributions{'\n'}
               • Your volunteer contributions help the community and boost loan eligibility
-            </Text>
-          </View>
-
-          {/* Footer */}
-          <View style={styles.footer}>
-            <Text style={[styles.footerBottomText, isDarkMode && styles.darkFooterBottomText]}>
-              Powered by: <Text style={styles.footerBrand}>MANSOFT</Text>
-            </Text>
-            <Text style={[styles.footerSub, isDarkMode && styles.darkFooterSub]}>
-              Infinite Possibilities
             </Text>
           </View>
         </View>
       </ScrollView>
 
-      {/* Filter Modal */}
-      <Modal
-        visible={showFilterModal}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setShowFilterModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, isDarkMode && styles.darkModalContent]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, isDarkMode && styles.darkModalTitle]}>Filter Campaigns</Text>
-              <TouchableOpacity onPress={() => setShowFilterModal(false)}>
-                <Ionicons name="close" size={24} color={isDarkMode ? "#FFFFFF" : "#000000"} />
-              </TouchableOpacity>
-            </View>
+      {/* Campaign details popup */}
+      <Modal visible={!!selectedCampaign} transparent animationType="fade" onRequestClose={() => setSelectedCampaignId(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={[styles.popupCard, styles.detailCard]}>
+            {selectedCampaign && (() => {
+              const c = selectedCampaign;
+              const statusColor = getStatusColor(c.status, c.isExpired);
+              const isOpen = c.status === 'ACTIVE' && !c.isExpired;
+              return (
+                <>
+                  <ScrollView showsVerticalScrollIndicator={false}>
+                    <View style={styles.campaignHeader}>
+                      <Text style={[styles.detailName, { flex: 1 }]}>{c.campaignName}</Text>
+                      <View style={[styles.statusBadge, { backgroundColor: statusColor + '20' }]}>
+                        <Text style={[styles.statusText, { color: statusColor }]}>{getStatusText(c)}</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.campaignDate}>{formatDate(c.startDate)} - {formatDate(c.endDate)}</Text>
 
-            {/* Status Filter */}
-            <View style={styles.filterSection}>
-              <Text style={[styles.filterLabel, isDarkMode && styles.darkFilterLabel]}>Status</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.filterOptionsRow}>
-                  {(['all', 'active', 'closed', 'completed'] as FilterType[]).map((type) => (
-                    <TouchableOpacity
-                      key={type}
-                      style={[
-                        styles.filterOption,
-                        filterType === type && styles.filterOptionSelected,
-                        isDarkMode && styles.darkFilterOption,
-                      ]}
-                      onPress={() => setFilterType(type)}
-                    >
-                      <Text style={[
-                        styles.filterOptionText,
-                        filterType === type && styles.filterOptionTextSelected,
-                        isDarkMode && styles.darkFilterOptionText,
-                      ]}>
-                        {type.charAt(0).toUpperCase() + type.slice(1)}
+                    {!!c.description && <Text style={styles.detailDescription}>{c.description}</Text>}
+
+                    <View style={styles.detailBox}>
+                      <View style={styles.progressHeader}>
+                        <Text style={styles.raisedAmount}>KES {c.raisedAmount.toLocaleString()}</Text>
+                        <Text style={styles.targetAmount}>
+                          {c.targetAmount
+                            ? `${formatProgress(c.progress)} of KES ${c.targetAmount.toLocaleString()}`
+                            : 'no target'}
+                        </Text>
+                      </View>
+                      <View style={styles.progressBarContainer}>
+                        <View
+                          style={[
+                            styles.progressBar,
+                            { width: `${Math.min(c.progress, 100)}%`, backgroundColor: c.progress >= 100 ? '#4CAF50' : '#2196F3' },
+                          ]}
+                        />
+                      </View>
+                      <View style={styles.detailRow}>
+                        <Text style={styles.detailLabel}>Contributors:</Text>
+                        <Text style={styles.detailValue}>{c.contributorCount}</Text>
+                      </View>
+                      <View style={styles.detailRow}>
+                        <Text style={styles.detailLabel}>Time left:</Text>
+                        <Text style={styles.detailValue}>
+                          {c.isExpired ? 'Expired' : c.status === 'ACTIVE' ? `${c.daysRemaining} days` : 'Closed'}
+                        </Text>
+                      </View>
+                      {!!c.createdByName && (
+                        <View style={styles.detailRow}>
+                          <Text style={styles.detailLabel}>Created by:</Text>
+                          <Text style={styles.detailValue}>{c.createdByName}</Text>
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={styles.contributionsHeader}>
+                      <Text style={styles.contributionsTitle}>Contributions ({c.contributions.length})</Text>
+                      <Text style={styles.contributionsTotal}>
+                        Total: KES {c.contributions.reduce((sum, x) => sum + x.amount, 0).toLocaleString()}
                       </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
+                    </View>
 
-            {/* Month Filter */}
-            <View style={styles.filterSection}>
-              <Text style={[styles.filterLabel, isDarkMode && styles.darkFilterLabel]}>Month</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.filterOptionsRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.filterOption,
-                      selectedMonth === 'all' && styles.filterOptionSelected,
-                      isDarkMode && styles.darkFilterOption,
-                    ]}
-                    onPress={() => setSelectedMonth('all')}
-                  >
-                    <Text style={[
-                      styles.filterOptionText,
-                      selectedMonth === 'all' && styles.filterOptionTextSelected,
-                      isDarkMode && styles.darkFilterOptionText,
-                    ]}>All Months</Text>
-                  </TouchableOpacity>
-                  {ALL_MONTHS.map(month => (
-                    <TouchableOpacity
-                      key={month}
-                      style={[
-                        styles.filterOption,
-                        selectedMonth === month && styles.filterOptionSelected,
-                        isDarkMode && styles.darkFilterOption,
-                      ]}
-                      onPress={() => setSelectedMonth(month)}
-                    >
-                      <Text style={[
-                        styles.filterOptionText,
-                        selectedMonth === month && styles.filterOptionTextSelected,
-                        isDarkMode && styles.darkFilterOptionText,
-                      ]}>{month.substring(0, 3)}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
+                    {c.contributions.length === 0 ? (
+                      <Text style={styles.noContributionsText}>No contributions yet</Text>
+                    ) : (
+                      c.contributions.map((contribution, index) => (
+                        <View key={contribution.id || index} style={styles.contributionRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.contributionMember}>
+                              {contribution.member?.firstName} {contribution.member?.lastName}
+                            </Text>
+                            <Text style={styles.contributionDate}>
+                              {formatDateShort(contribution.contributionDate || contribution.createdOn)}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={styles.contributionAmountText}>KES {contribution.amount.toLocaleString()}</Text>
+                            {contribution.description ? (
+                              <Text style={styles.contributionDesc} numberOfLines={1}>{contribution.description}</Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      ))
+                    )}
+                  </ScrollView>
 
-            {/* Year Filter */}
-            <View style={styles.filterSection}>
-              <Text style={[styles.filterLabel, isDarkMode && styles.darkFilterLabel]}>Year</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.filterOptionsRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.filterOption,
-                      selectedYear === 'all' && styles.filterOptionSelected,
-                      isDarkMode && styles.darkFilterOption,
-                    ]}
-                    onPress={() => setSelectedYear('all')}
-                  >
-                    <Text style={[
-                      styles.filterOptionText,
-                      selectedYear === 'all' && styles.filterOptionTextSelected,
-                      isDarkMode && styles.darkFilterOptionText,
-                    ]}>All Years</Text>
-                  </TouchableOpacity>
-                  {availableYears.map(year => (
-                    <TouchableOpacity
-                      key={year}
-                      style={[
-                        styles.filterOption,
-                        selectedYear === year && styles.filterOptionSelected,
-                        isDarkMode && styles.darkFilterOption,
-                      ]}
-                      onPress={() => setSelectedYear(year)}
-                    >
-                      <Text style={[
-                        styles.filterOptionText,
-                        selectedYear === year && styles.filterOptionTextSelected,
-                        isDarkMode && styles.darkFilterOptionText,
-                      ]}>{year}</Text>
+                  <View style={styles.popupButtons}>
+                    <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setSelectedCampaignId(null)}>
+                      <Text style={styles.popupCancelText}>Close</Text>
                     </TouchableOpacity>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
+                    {isOpen && (
+                      <TouchableOpacity
+                        style={styles.popupBtn}
+                        onPress={() => {
+                          setSelectedCampaignId(null);
+                          goContribute();
+                        }}
+                      >
+                        <Text style={styles.popupOkText}>🤝 Contribute</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
 
-            <View style={styles.modalButtons}>
-              <TouchableOpacity 
-                style={[styles.modalButton, styles.cancelButton]}
-                onPress={() => setShowFilterModal(false)}
-              >
-                <Text style={styles.cancelButtonText}>Cancel</Text>
+      {/* Filter Modal (same look as the dividends popup) */}
+      <Modal visible={showFilterModal} transparent animationType="fade" onRequestClose={() => setShowFilterModal(false)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>Filter Campaigns</Text>
+
+            <Text style={styles.filterLabel}>Status</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
+              {(['all', 'active', 'closed', 'completed'] as FilterType[]).map((type) =>
+                renderFilterChip(type.charAt(0).toUpperCase() + type.slice(1), filterType === type, () => setFilterType(type), type)
+              )}
+            </ScrollView>
+
+            <Text style={styles.filterLabel}>Month</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
+              {renderFilterChip('All', selectedMonth === 'all', () => setSelectedMonth('all'), 'm-all')}
+              {ALL_MONTHS.map((month) =>
+                renderFilterChip(month.substring(0, 3), selectedMonth === month, () => setSelectedMonth(month), month)
+              )}
+            </ScrollView>
+
+            <Text style={styles.filterLabel}>Year</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
+              {renderFilterChip('All', selectedYear === 'all', () => setSelectedYear('all'), 'y-all')}
+              {availableYears.map((year) =>
+                renderFilterChip(year, selectedYear === year, () => setSelectedYear(year), year)
+              )}
+            </ScrollView>
+
+            <View style={styles.popupButtons}>
+              <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setShowFilterModal(false)}>
+                <Text style={styles.popupCancelText}>Cancel</Text>
               </TouchableOpacity>
-              
-              <TouchableOpacity 
-                style={[styles.modalButton, styles.applyButton]}
-                onPress={applyFilters}
-              >
-                <Text style={styles.applyButtonText}>Apply Filters</Text>
+              <TouchableOpacity style={styles.popupBtn} onPress={applyFilters}>
+                <Text style={styles.popupOkText}>Apply</Text>
               </TouchableOpacity>
             </View>
-            
-            {(filterType !== 'all' || selectedMonth !== 'all' || selectedYear !== 'all') && (
-              <TouchableOpacity 
-                style={styles.resetButton}
-                onPress={resetFilters}
-              >
-                <Text style={styles.resetButtonText}>Reset All Filters</Text>
+
+            {hasActiveFilters && (
+              <TouchableOpacity style={styles.resetButton} onPress={resetFilters}>
+                <Text style={styles.resetButtonText}>Reset all filters</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -966,620 +716,132 @@ function VolunteerContributionsScreen() {
   );
 }
 
+const glass = {
+  backgroundColor: 'rgba(255,255,255,0.75)',
+  borderWidth: 1,
+  borderColor: '#FFFFFF',
+  borderRadius: 12,
+  shadowColor: '#1B5E20',
+  shadowOffset: { width: 0, height: 2 },
+  shadowOpacity: 0.08,
+  shadowRadius: 8,
+  ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(12px)' } as any) : {}),
+};
+
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#E8F5E8' },
-  darkSafeArea: { backgroundColor: '#121212' },
-  loadingContainer: { 
-    flex: 1, 
-    justifyContent: 'center', 
-    alignItems: 'center' 
-  },
-  loadingText: { 
-    marginTop: 10, 
-    fontSize: 16, 
-    color: '#555' 
-  },
-  darkLoadingText: {
-    color: '#B0B0B0'
-  },
+  container: { flex: 1, backgroundColor: '#E8F5E9' },
+  scrollContainer: { flex: 1 },
+  scrollContent: { paddingBottom: 100 },
+  loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#E8F5E9' },
+  loadingText: { marginTop: 10, fontSize: 16, color: '#388E3C' },
 
-  // Header Styles
-  headerContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: '#C8E6C9',
-    borderBottomWidth: 1,
-    borderBottomColor: '#A5D6A7',
-    elevation: 3,
-    minHeight: 60,
-  },
-  darkHeaderContainer: {
-    backgroundColor: '#1E1E1E',
-    borderBottomColor: '#333',
-  },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  logoContainer: { 
-    flexDirection: 'row', 
-    alignItems: 'center',
-  },
-  logo: { 
-    width: 32, 
-    height: 32, 
-    resizeMode: 'contain', 
-    marginRight: 6 
-  },
-  appTitleContainer: { 
-    flexDirection: 'row', 
-    alignItems: 'center',
-  },
-  titleBlack: { 
-    fontSize: 16, 
-    fontWeight: 'bold', 
-    color: '#000' 
-  },
-  darkTitleBlack: {
-    color: '#FFFFFF'
-  },
-  titleGreen: { 
-    fontSize: 16, 
-    fontWeight: 'bold', 
-    color: '#4CAF50', 
-    marginLeft: 2 
-  },
-  headerIconButton: {
-    padding: 6,
-  },
+  // Header
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#C8E6C9', paddingHorizontal: 12, paddingVertical: 8 },
+  logoContainer: { flexDirection: 'row', alignItems: 'center' },
+  logo: { width: 30, height: 30, resizeMode: 'contain', marginRight: 8 },
+  brandText: { fontSize: 20, fontWeight: 'bold' },
+  brandMan: { color: '#000000' },
+  brandPower: { color: '#1B5E20' },
+  dashboardButton: { paddingHorizontal: 15, paddingVertical: 8, borderRadius: 5 },
+  dashboardButtonText: { color: '#388E3C', fontWeight: 'bold' },
 
-  scrollContent: { 
-    flexGrow: 1, 
-    paddingBottom: 140 
-  },
-  darkScrollContent: { 
-    backgroundColor: '#121212' 
-  },
-  mainContent: { 
-    padding: 16 
-  },
+  contentContainer: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 12 },
+  contentDesktop: { paddingHorizontal: 20, paddingTop: 24, width: '100%', maxWidth: 1100, alignSelf: 'center' },
 
-  // Page Header
-  pageHeader: {
-    marginBottom: 16,
-  },
-  pageTitle: { 
-    fontSize: 24, 
-    fontWeight: 'bold', 
-    color: '#333',
-    marginBottom: 4,
-  },
-  darkPageTitle: { 
-    color: '#FFFFFF' 
-  },
-  pageSubtitle: { 
-    fontSize: 14, 
-    color: '#666',
-  },
-  darkPageSubtitle: { 
-    color: '#B0B0B0' 
-  },
+  // Summary row
+  statRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  statCard: { ...glass, paddingVertical: 8, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', minWidth: 0 },
+  statThird: { flex: 1 },
+  statHalf: { flexGrow: 1, flexBasis: '40%' },
+  statFull: { flexBasis: '100%' },
+  tintGreen: { backgroundColor: '#EEF7EE', borderColor: '#D9ECD9' },
+  tintBlue: { backgroundColor: '#EEF5FC', borderColor: '#D8E8F7' },
+  tintGold: { backgroundColor: '#FFF8E6', borderColor: '#F5E6BC' },
+  statTitle: { fontSize: 14, fontWeight: 'bold', color: '#000000' },
+  statSub: { fontSize: 11, color: '#000000', marginTop: 2 },
+  statAmount: { fontSize: 18, fontWeight: 'bold', color: '#000000' },
 
-  // Stats Grid
-  statsGrid: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-    gap: 8,
-  },
-  statCard: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 12,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    alignItems: 'center',
-  },
-  darkStatCard: {
-    backgroundColor: '#1E1E1E',
-  },
-  statValue: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  darkStatValue: {
-    color: '#FFFFFF',
-  },
-  statLabel: {
-    fontSize: 11,
-    color: '#666',
-    textAlign: 'center',
-  },
-  darkStatLabel: {
-    color: '#B0B0B0',
-  },
+  // Actions
+  actionRow: { flexDirection: 'row', gap: 8, marginBottom: 6 },
+  actionFlex: { flex: 1 },
+  contributeBtn: { backgroundColor: '#e7eff7', borderWidth: 1, borderColor: '#A5D6A7', paddingVertical: 10, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+contributeBtnText: { color: '#2E7D32', fontWeight: 'bold', fontSize: 13 },
+  filterButton: { ...glass, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 10, borderRadius: 8 },
+  filterButtonText: { fontSize: 13, fontWeight: '600', color: '#2E7D32', marginLeft: 6 },
+  activeFilterIndicator: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#4CAF50', marginLeft: 6 },
+  filterSummary: { fontSize: 11, color: '#666', marginBottom: 8, textAlign: 'center' },
 
-  // Filter Button
-  filterButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#F5F5F5',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-    marginBottom: 20,
-  },
-  darkFilterButton: {
-    backgroundColor: '#333',
-    borderColor: '#444',
-  },
-  filterButtonText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#4CAF50',
-    marginLeft: 6,
-  },
-  darkFilterButtonText: {
-    color: '#81C784',
-  },
-  activeFilterIndicator: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#4CAF50',
-    marginLeft: 6,
-  },
+  // Empty state
+  emptyState: { alignItems: 'center', padding: 30, marginBottom: 8 },
+  emptyIcon: { fontSize: 40, marginBottom: 8 },
+  emptyTitle: { fontSize: 14, fontWeight: 'bold', color: '#1B5E20', marginBottom: 4 },
+  emptyText: { fontSize: 12, color: '#666', textAlign: 'center', marginBottom: 10 },
+  resetFilterText: { fontSize: 13, color: '#388E3C', fontWeight: '600' },
 
-  // Empty State
-  emptyState: {
-    alignItems: 'center',
-    padding: 40,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    marginBottom: 16,
-  },
-  emptyIcon: {
-    fontSize: 48,
-    marginBottom: 12,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 8,
-  },
-  darkEmptyTitle: {
-    color: '#FFFFFF',
-  },
-  emptyText: {
-    fontSize: 14,
-    color: '#666',
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  darkEmptyText: {
-    color: '#B0B0B0',
-  },
-  resetFilterText: {
-    fontSize: 14,
-    color: '#4CAF50',
-    fontWeight: '600',
-  },
+  // Campaign cards
+  cardGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  campaignCard: { ...glass, padding: 10 },
+  campaignHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4, gap: 8 },
+  campaignName: { fontSize: 13, fontWeight: 'bold', color: '#333' },
+  campaignDate: { fontSize: 10, color: '#888', marginTop: 2 },
+  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+  statusText: { fontSize: 10, fontWeight: 'bold' },
 
-  // Campaign Container
-  campaignContainer: {
-    marginBottom: 16,
-  },
-  campaignCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-  },
-  darkCampaignCard: {
-    backgroundColor: '#1E1E1E',
-  },
-  campaignHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 8,
-  },
-  campaignTitleContainer: {
-    flex: 1,
-  },
-  campaignName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  darkCampaignName: {
-    color: '#FFFFFF',
-  },
-  campaignDate: {
-    fontSize: 11,
-    color: '#666',
-  },
-  darkCampaignDate: {
-    color: '#B0B0B0',
-  },
-  statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    marginLeft: 8,
-  },
-  statusText: {
-    fontSize: 10,
-    fontWeight: 'bold',
-  },
-  campaignDescription: {
-    fontSize: 13,
-    color: '#555',
-    marginBottom: 12,
-    lineHeight: 18,
-  },
-  darkCampaignDescription: {
-    color: '#DDD',
-  },
-  progressSection: {
-    marginBottom: 12,
-  },
-  progressHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  progressLabel: {
-    fontSize: 12,
-    color: '#666',
-  },
-  darkProgressLabel: {
-    color: '#B0B0B0',
-  },
-  progressPercentage: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#2196F3',
-  },
-  darkProgressPercentage: {
-    color: '#64B5F6',
-  },
-  progressBarContainer: {
-    height: 6,
-    backgroundColor: '#E0E0E0',
-    borderRadius: 3,
-    overflow: 'hidden',
-  },
-  progressBar: {
-    height: '100%',
-    borderRadius: 3,
-  },
-  amountRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 6,
-  },
-  raisedAmount: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
-  darkRaisedAmount: {
-    color: '#81C784',
-  },
-  targetAmount: {
-    fontSize: 12,
-    color: '#666',
-  },
-  darkTargetAmount: {
-    color: '#B0B0B0',
-  },
-  campaignFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#F0F0F0',
-  },
-  footerItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  footerText: {
-    fontSize: 11,
-    color: '#666',
-    marginLeft: 4,
-  },
-  darkFooterText: {
-    color: '#B0B0B0',
-  },
-  footerDivider: {
-    width: 1,
-    height: '100%',
-    backgroundColor: '#E0E0E0',
-    marginHorizontal: 8,
-  },
+  progressHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  raisedAmount: { fontSize: 14, fontWeight: 'bold', color: '#2E7D32' },
+  targetAmount: { fontSize: 11, color: '#666' },
+  progressBarContainer: { height: 6, backgroundColor: '#E0E0E0', borderRadius: 3, overflow: 'hidden' },
+  progressBar: { height: '100%', borderRadius: 3 },
 
-  // Contributions Container
-  contributionsContainer: {
-    backgroundColor: '#F8F9FA',
-    borderRadius: 8,
-    padding: 12,
-    marginTop: 8,
-    marginHorizontal: 8,
-  },
-  darkContributionsContainer: {
-    backgroundColor: '#252525',
-  },
-  contributionsHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-    paddingBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E0E0E0',
-  },
-  contributionsTitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#333',
-  },
-  darkContributionsTitle: {
-    color: '#DDD',
-  },
-  contributionsTotal: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
-  darkContributionsTotal: {
-    color: '#81C784',
-  },
-  noContributionsText: {
-    fontSize: 12,
-    color: '#666',
-    textAlign: 'center',
-    paddingVertical: 12,
-    fontStyle: 'italic',
-  },
-  darkNoContributionsText: {
-    color: '#B0B0B0',
-  },
-  contributionRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F0F0F0',
-  },
-  contributionInfo: {
-    flex: 1,
-  },
-  contributionMember: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#333',
-    marginBottom: 2,
-  },
-  darkContributionMember: {
-    color: '#DDD',
-  },
-  contributionDate: {
-    fontSize: 10,
-    color: '#666',
-  },
-  darkContributionDate: {
-    color: '#B0B0B0',
-  },
-  contributionAmount: {
-    alignItems: 'flex-end',
-  },
-  contributionAmountText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
-  darkContributionAmountText: {
-    color: '#81C784',
-  },
-  contributionDesc: {
-    fontSize: 10,
-    color: '#666',
-    marginTop: 2,
-  },
-  darkContributionDesc: {
-    color: '#B0B0B0',
-  },
+  campaignFooter: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#E0E0E0' },
+  footerItem: { flexDirection: 'row', alignItems: 'center' },
+  footerText: { fontSize: 11, color: '#666', marginLeft: 4 },
 
-  // Info Box
-  infoBox: {
-    flexDirection: 'row',
-    backgroundColor: '#E8F5E9',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
-    marginTop: 8,
-  },
-  darkInfoBox: {
-    backgroundColor: '#1B5E20',
-  },
-  infoText: {
-    flex: 1,
-    fontSize: 11,
-    color: '#2E7D32',
-    lineHeight: 16,
-    marginLeft: 8,
-  },
-  darkInfoText: {
-    color: '#81C784',
-  },
 
-  // Footer
-  footer: { 
-    marginTop: 20, 
-    alignItems: 'center' 
-  },
-  footerBottomText: { 
-    fontSize: 13, 
-    color: '#555' 
-  },
-  darkFooterBottomText: {
-    color: '#B0B0B0',
-  },
-  footerBrand: { 
-    fontWeight: 'bold', 
-    color: '#4CAF50' 
-  },
-  footerSub: { 
-    fontSize: 12, 
-    color: '#888', 
-    marginTop: 2 
-  },
-  darkFooterSub: {
-    color: '#888',
-  },
+  // Expanded contributions
+  contributionsHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: '#E0E0E0' },
+  contributionsTitle: { fontSize: 12, fontWeight: '600', color: '#333' },
+  contributionsTotal: { fontSize: 12, fontWeight: 'bold', color: '#2E7D32' },
+  noContributionsText: { fontSize: 12, color: '#666', textAlign: 'center', paddingVertical: 10, fontStyle: 'italic' },
+  contributionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },
+  contributionMember: { fontSize: 12, fontWeight: '500', color: '#333', marginBottom: 2 },
+  contributionDate: { fontSize: 10, color: '#888' },
+  contributionAmountText: { fontSize: 12, fontWeight: 'bold', color: '#2E7D32' },
+  contributionDesc: { fontSize: 10, color: '#888', marginTop: 2 },
 
-  // Modal Styles
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
-  },
-  modalContent: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    maxHeight: '70%',
-  },
-  darkModalContent: {
-    backgroundColor: '#1E1E1E',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  darkModalTitle: {
-    color: '#FFFFFF',
-  },
-  filterSection: {
-    marginBottom: 20,
-  },
-  filterLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#333',
-    marginBottom: 8,
-  },
-  darkFilterLabel: {
-    color: '#DDD',
-  },
-  filterOptionsRow: {
-    flexDirection: 'row',
-    paddingRight: 20,
-  },
-  filterOption: {
-    backgroundColor: '#F5F5F5',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-    marginRight: 8,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-    minWidth: 80,
-    alignItems: 'center',
-  },
-  darkFilterOption: {
-    backgroundColor: '#333',
-    borderColor: '#444',
-  },
-  filterOptionSelected: {
-    backgroundColor: '#4CAF50',
-    borderColor: '#4CAF50',
-  },
-  filterOptionText: {
-    fontSize: 13,
-    color: '#666',
-  },
-  darkFilterOptionText: {
-    color: '#BBB',
-  },
-  filterOptionTextSelected: {
-    color: '#FFFFFF',
-    fontWeight: 'bold',
-  },
-  modalButtons: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 20,
-  },
-  modalButton: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  cancelButton: {
-    backgroundColor: '#F5F5F5',
-    marginRight: 8,
-  },
-  cancelButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#666',
-  },
-  applyButton: {
-    backgroundColor: '#4CAF50',
-    marginLeft: 8,
-  },
-  applyButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  resetButton: {
-    marginTop: 16,
-    alignItems: 'center',
-  },
-  resetButtonText: {
-    fontSize: 14,
-    color: '#F44336',
-    textDecorationLine: 'underline',
-  },
+  // Info box
+  glassBox: { ...glass, padding: 10 },
+  infoTitle: { fontSize: 13, fontWeight: 'bold', color: '#1B5E20', marginBottom: 4 },
+  infoText: { fontSize: 11, color: '#555', lineHeight: 16 },
+
+  // Campaign details popup
+  detailCard: { maxWidth: 440, maxHeight: '85%' },
+  detailName: { fontSize: 16, fontWeight: 'bold', color: '#000000' },
+  detailDescription: { fontSize: 13, color: '#555', lineHeight: 18, marginTop: 8 },
+  detailBox: { backgroundColor: '#F6FAF6', borderRadius: 10, padding: 10, marginTop: 10, marginBottom: 10 },
+  detailRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  detailLabel: { fontSize: 12, color: '#666' },
+  detailValue: { fontSize: 12, fontWeight: '600', color: '#333' },
+
+  // Filter popup (same as dividends popup)
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 400, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 12, textAlign: 'center' },
+  filterLabel: { fontSize: 12, fontWeight: '600', color: '#333333', marginBottom: 6, marginTop: 4 },
+  filterScroll: { marginBottom: 8, flexGrow: 0 },
+  filterOption: { backgroundColor: '#EEF7EE', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, marginRight: 6, borderWidth: 1, borderColor: '#D9ECD9' },
+  filterOptionSelected: { backgroundColor: '#388E3C', borderColor: '#388E3C' },
+  filterOptionText: { fontSize: 12, color: '#2E7D32' },
+  filterOptionTextSelected: { color: '#FFFFFF', fontWeight: 'bold' },
+  popupButtons: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  popupBtn: { flex: 1, backgroundColor: '#388E3C', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupCancel: { backgroundColor: '#EEEEEE' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  popupBtnSoft: { backgroundColor: '#E8F5E9', borderWidth: 1, borderColor: '#A5D6A7' },
+popupSoftText: { color: '#2E7D32', fontWeight: 'bold', fontSize: 13 },
+  popupCancelText: { color: '#000000', fontWeight: 'bold', fontSize: 13 },
+  resetButton: { marginTop: 12, alignItems: 'center' },
+  resetButtonText: { fontSize: 13, color: '#F44336', textDecorationLine: 'underline' },
 });
 
 export default VolunteerContributionsScreen;

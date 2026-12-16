@@ -14,30 +14,16 @@ import {
   Linking,
   ActivityIndicator,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// ✅ Cross-platform alert function (same as meetings and expense screens)
-const showAlert = (title: string, message: string, buttons?: any[]) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    if (buttons && buttons.length > 0) {
-      const result = window.confirm(`${title}\n${message}`);
-      if (result && buttons[0]?.onPress) {
-        buttons[0].onPress();
-      }
-    } else {
-      window.alert(`${title}\n${message}`);
-    }
-  } else {
-    Alert.alert(title, message, buttons || [{ text: 'OK' }]);
-  }
-};
+
 
 // Types based on your API
 interface GroupMember {
@@ -155,6 +141,8 @@ const documentAPI = {
 };
 
 export default function DocumentManagementScreen(): React.JSX.Element {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;            
   const [documents, setDocuments] = useState<Document[]>([]);
   const [loading, setLoading] = useState(true);
   const [showTooltip, setShowTooltip] = useState<{ [key: string]: string | null }>({});
@@ -172,6 +160,20 @@ export default function DocumentManagementScreen(): React.JSX.Element {
     documentName: string;
   } | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+     // ✅ In-app popup (replaces Alert.alert / window.alert)
+  const [popup, setPopup] = useState<{
+    title: string;
+    message: string;
+    buttons?: { text: string; onPress?: () => void; style?: string }[];
+  } | null>(null);
+
+  const showAlert = (
+    title: string,
+    message: string,
+    buttons?: { text: string; onPress?: () => void; style?: string }[]
+  ) => {
+    setPopup({ title, message, buttons });
+  };
 
   // Load user data and documents on component mount
   useEffect(() => {
@@ -330,19 +332,48 @@ export default function DocumentManagementScreen(): React.JSX.Element {
     }
   };
 
-  const handleDownload = (filePathUrl: string) => {
-    const absoluteUrl = `${BASE_URL.replace('/api', '')}${filePathUrl}`;
-    Linking.openURL(absoluteUrl).catch(() => 
-      showAlert('Error', 'Unable to download file.')
-    );
-  };
+  const openOrDownload = async (filePathUrl: string, download: boolean) => {
+  const fileName = filePathUrl.split('/').pop() || 'document';
+  const absoluteUrl = `${BASE_URL.replace('/api', '')}${filePathUrl}`;
 
-  const handleOpen = (filePathUrl: string) => {
-    const absoluteUrl = `${BASE_URL.replace('/api', '')}${filePathUrl}`;
-    Linking.openURL(absoluteUrl).catch(() => 
-      showAlert('Error', 'Unable to open file.')
-    );
-  };
+  // Open the new tab right away so the browser doesn't block it
+  const win = Platform.OS === 'web' && !download ? window.open('', '_blank') : null;
+
+  try {
+    const token = await AsyncStorage.getItem('token');
+    const res = await fetch(absoluteUrl, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+    if (!res.ok) {
+      win?.close();
+      showAlert('Cannot open file', `The server answered with status ${res.status}.`);
+      return;
+    }
+
+    const blob = await res.blob();
+
+    if (Platform.OS === 'web') {
+      const blobUrl = URL.createObjectURL(blob);
+      if (download) {
+        const a = window.document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        a.click();
+      } else if (win) {
+        win.location.href = blobUrl;
+      }
+    } else {
+      showAlert('Not supported yet', 'Opening files on the phone needs extra setup.');
+    }
+  } catch (e) {
+    win?.close();
+    showAlert('Error', 'Unable to open file. Check your connection and try again.');
+  }
+};
+
+const handleDownload = (filePathUrl: string) => openOrDownload(filePathUrl, true);
+const handleOpen = (filePathUrl: string) => openOrDownload(filePathUrl, false);
 
   const handleUploadFromDevice = async () => {
     if (!currentUser) {
@@ -412,6 +443,21 @@ export default function DocumentManagementScreen(): React.JSX.Element {
     return 'Other';
   };
 
+  const getFileMeta = (type: string) => {
+  switch (type) {
+    case 'PDF':
+      return { icon: 'document-text', color: '#D32F2F', bg: '#FFEBEE' };
+    case 'Word':
+      return { icon: 'document', color: '#1976D2', bg: '#E3F2FD' };
+    case 'Excel':
+      return { icon: 'grid', color: '#2E7D32', bg: '#E8F5E9' };
+    case 'Image':
+      return { icon: 'image', color: '#7B1FA2', bg: '#F3E5F5' };
+    default:
+      return { icon: 'document-outline', color: '#616161', bg: '#F5F5F5' };
+  }
+};
+
   const formatDate = (dateString: string): string => {
     return new Date(dateString).toLocaleDateString();
   };
@@ -423,10 +469,16 @@ export default function DocumentManagementScreen(): React.JSX.Element {
   const userGroup = documents[0]?.group?.groupName || currentUser?.groupId;
   const availableGroups = ['All', userGroup].filter((g): g is string => typeof g === 'string' && !!g);
 
-  const filteredDocs = documents.filter((doc) =>
-    (selectedGroup === 'All' || doc.group.groupName === selectedGroup) &&
-    doc.fileName.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredDocs = documents
+    .filter((doc) =>
+      (selectedGroup === 'All' || doc.group.groupName === selectedGroup) &&
+      doc.fileName.toLowerCase().includes(searchQuery.toLowerCase())
+    )
+    .sort((a, b) => {
+      const ta = new Date(a.uploadDate || a.createdOn || 0).getTime();
+      const tb = new Date(b.uploadDate || b.createdOn || 0).getTime();
+      return (isNaN(tb) ? 0 : tb) - (isNaN(ta) ? 0 : ta);
+    });
 
   const openUploadOption = (type: string) => {
     if (type === 'From Device') handleUploadFromDevice();
@@ -528,43 +580,46 @@ export default function DocumentManagementScreen(): React.JSX.Element {
     );
   };
 
-  const renderItem = ({ item }: { item: Document }) => (
+  const renderItem = ({ item }: { item: Document }) => {
+  const meta = getFileMeta(item.documentType);
+  const showGroup = currentUser?.role === 'SuperAdmin';
+
+  return (
     <Pressable style={styles.docItem} onPress={() => handleOpen(item.filePathUrl)}>
-      <View style={{ flex: 1 }}>
-        <Text style={styles.docName}>{item.fileName}</Text>
-        <Text style={styles.docGroup}>Group: {item.group.groupName}</Text>
-        <Text style={styles.docMeta}>
-          Uploaded by {getUploaderName(item.uploadedBy)} on {formatDate(item.uploadDate)}
-        </Text>
-        <Text style={styles.docType}>Type: {item.documentType}</Text>
-        
-        {currentUser?.groupId && item.group.id === currentUser.groupId && (
-          <Text style={styles.yourGroupBadge}>Your Group</Text>
-        )}
+      <View style={[styles.fileIcon, { backgroundColor: meta.bg }]}>
+        <Ionicons name={meta.icon as keyof typeof Ionicons.glyphMap} size={24} color={meta.color} />
       </View>
+
+      <View style={styles.docInfo}>
+        <Text style={styles.docName} numberOfLines={1}>{item.fileName}</Text>
+        <Text style={styles.docMeta} numberOfLines={1}>
+          {item.documentType} · {getUploaderName(item.uploadedBy)} · {formatDate(item.uploadDate)}
+        </Text>
+        {showGroup && <Text style={styles.groupTag}>{item.group.groupName}</Text>}
+      </View>
+
       <View style={styles.iconGroup}>
         <Pressable
+          style={styles.iconBtn}
           onPress={() => handleDownload(item.filePathUrl)}
-          onPressIn={() => setShowTooltip({ ...showTooltip, [item.id]: 'Download' })}
-          onPressOut={() => setShowTooltip({ ...showTooltip, [item.id]: null })}
+          accessibilityLabel="Download"
         >
-          <Text style={styles.docAction}>⬇️</Text>
-          {showTooltip[item.id] === 'Download' && <Text style={styles.tooltip}>Download</Text>}
+          <Ionicons name="download-outline" size={20} color="#2E7D32" />
         </Pressable>
 
         {canUserDeleteDocument(item) && (
           <Pressable
+            style={[styles.iconBtn, styles.iconBtnDanger]}
             onPress={() => handleDelete(item)}
-            onPressIn={() => setShowTooltip({ ...showTooltip, [item.id]: 'Delete' })}
-            onPressOut={() => setShowTooltip({ ...showTooltip, [item.id]: null })}
+            accessibilityLabel="Delete"
           >
-            <Text style={styles.docAction}>🗑️</Text>
-            {showTooltip[item.id] === 'Delete' && <Text style={styles.tooltip}>Delete</Text>}
+            <Ionicons name="trash-outline" size={20} color="#D32F2F" />
           </Pressable>
         )}
       </View>
     </Pressable>
   );
+};
 
   if (!currentUser) {
     return (
@@ -579,35 +634,53 @@ export default function DocumentManagementScreen(): React.JSX.Element {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={styles.logoNameWrapper}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <View style={styles.textLogoContainer}>
-            <Text style={styles.titleBlack}>MAN</Text>
-            <Text style={styles.titleRed}>POWER</Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoNameWrapper}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <View style={styles.textLogoContainer}>
+              <Text style={styles.titleBlack}>MAN</Text>
+              <Text style={styles.titleRed}>POWER</Text>
+            </View>
+          </View>
+          <View style={styles.headerRight}>
+            <Text style={styles.userInfo}>
+              {currentUser.firstName} {currentUser.lastName} ({currentUser.role})
+            </Text>
+            <TouchableOpacity onPress={() => {
+              if (currentUser.role === 'SuperAdmin') {
+                router.push('/(superadmin)/dashboard');
+              } else if (currentUser.role === 'GroupAdmin') {
+                router.push('/(groupadmin)/dashboard');
+              } else {
+                router.push('/(member)/dashboard');
+              }
+            }}>
+              <Text style={styles.homeLink}>🏠 Home</Text>
+            </TouchableOpacity>
           </View>
         </View>
-        <View style={styles.headerRight}>
-          <Text style={styles.userInfo}>
-            {currentUser.firstName} {currentUser.lastName} ({currentUser.role})
-          </Text>
-          <TouchableOpacity onPress={() => {
-            if (currentUser.role === 'SuperAdmin') {
-              router.push('/(superadmin)/dashboard');
-            } else if (currentUser.role === 'GroupAdmin') {
-              router.push('/(groupadmin)/dashboard');
-            } else {
-              router.push('/(member)/dashboard');
-            }
-          }}>
-            <Text style={styles.homeLink}>🏠 Home</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      )}
 
       <View style={styles.container}>
-        <Text style={styles.title}>📁 Document Management</Text>
+        <View style={styles.titleRow}>
+  <Text style={styles.title}>📁 Document Management</Text>
+
+  {(currentUser.role === 'SuperAdmin' || currentUser.role === 'GroupAdmin') && (
+    <Pressable
+      style={[styles.uploadButton, uploading && styles.uploadButtonDisabled]}
+      onPress={() => setUploadModalVisible(true)}
+      disabled={uploading}
+    >
+      {uploading ? (
+        <ActivityIndicator color="#fff" size="small" />
+      ) : (
+        <Text style={styles.uploadButtonText}>+ Upload</Text>
+      )}
+    </Pressable>
+  )}
+</View>
         <Text style={styles.subtitle}>
           {currentUser.role === 'GroupAdmin' 
             ? `Manage documents for your group: upload, view, download, and delete files.`
@@ -670,19 +743,7 @@ export default function DocumentManagementScreen(): React.JSX.Element {
           />
         )}
 
-        {(currentUser.role === 'SuperAdmin' || currentUser.role === 'GroupAdmin') && (
-          <Pressable 
-            style={[styles.uploadButton, uploading && styles.uploadButtonDisabled]} 
-            onPress={() => setUploadModalVisible(true)}
-            disabled={uploading}
-          >
-            {uploading ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.uploadButtonText}>+ Upload New Document</Text>
-            )}
-          </Pressable>
-        )}
+        
       </View>
 
       {/* Upload Modal */}
@@ -715,6 +776,64 @@ export default function DocumentManagementScreen(): React.JSX.Element {
 
       {/* Delete Confirmation Modal */}
       {renderDeleteModal()}
+            {/* In-app alert modal (replaces Alert.alert) */}
+      <Modal
+        visible={!!popup}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPopup(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <Ionicons name="information-circle-outline" size={50} color="#2E7D32" />
+              <Text style={styles.modalTitle}>{popup?.title}</Text>
+            </View>
+
+            <View style={styles.modalBody}>
+              <Text style={styles.modalText}>{popup?.message}</Text>
+            </View>
+
+            <View style={styles.modalFooter}>
+              {popup?.buttons && popup.buttons.length > 0 ? (
+                popup.buttons.map((b, i) => (
+                  <TouchableOpacity
+                    key={i}
+                    style={[
+                      styles.modalButton,
+                      b.style === 'cancel'
+                        ? styles.modalCancelButton
+                        : styles.modalDangerButton,
+                    ]}
+                    onPress={() => {
+                      const cb = b.onPress;
+                      setPopup(null);
+                      if (cb) cb();
+                    }}
+                  >
+                    <Text
+                      style={
+                        b.style === 'cancel'
+                          ? styles.modalCancelButtonText
+                          : styles.modalDangerButtonText
+                      }
+                    >
+                      {b.text}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              ) : (
+                <TouchableOpacity
+                  style={[styles.modalButton, styles.modalDangerButton]}
+                  onPress={() => setPopup(null)}
+                >
+                  <Text style={styles.modalDangerButtonText}>OK</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -773,15 +892,24 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   container: {
-    flex: 1,
-    padding: 20,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: '#2E7D32',
-    marginBottom: 10,
-  },
+  flex: 1,
+  padding: 20,
+  width: '100%',
+  maxWidth: 1000,
+  alignSelf: 'center',
+},
+  titleRow: {
+  flexDirection: 'row',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  marginBottom: 10,
+},
+title: {
+  fontSize: 22,
+  fontWeight: 'bold',
+  color: '#2E7D32',
+  flex: 1,
+},
   subtitle: {
     fontSize: 15,
     color: '#555',
@@ -823,33 +951,56 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   docItem: {
-    backgroundColor: '#fff',
-    padding: 15,
-    marginBottom: 10,
-    borderRadius: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-  },
-  docName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-  },
+  backgroundColor: '#fff',
+  paddingVertical: 12,
+  paddingHorizontal: 14,
+  marginBottom: 8,
+  borderRadius: 12,
+  flexDirection: 'row',
+  alignItems: 'center',
+  borderWidth: 1,
+  borderColor: '#F0E6D2',
+  elevation: 1,
+  shadowColor: '#000',
+  shadowOffset: { width: 0, height: 1 },
+  shadowOpacity: 0.05,
+  shadowRadius: 2,
+},
+fileIcon: {
+  width: 44,
+  height: 44,
+  borderRadius: 10,
+  alignItems: 'center',
+  justifyContent: 'center',
+  marginRight: 12,
+},
+docInfo: { flex: 1, minWidth: 0 },
+groupTag: {
+  fontSize: 10,
+  color: '#2E7D32',
+  backgroundColor: '#C8E6C9',
+  paddingHorizontal: 6,
+  paddingVertical: 2,
+  borderRadius: 4,
+  alignSelf: 'flex-start',
+  marginTop: 4,
+},
+iconBtn: {
+  width: 40,
+  height: 40,
+  borderRadius: 20,
+  backgroundColor: '#E8F5E9',
+  alignItems: 'center',
+  justifyContent: 'center',
+},
+iconBtnDanger: { backgroundColor: '#FFEBEE' },
+docName: { fontSize: 15, fontWeight: '600', color: '#222' },
   docGroup: {
     fontSize: 13,
     color: '#777',
     marginTop: 2,
   },
-  docMeta: {
-    fontSize: 12,
-    color: '#999',
-    marginTop: 2,
-  },
+  docMeta: { fontSize: 12, color: '#888', marginTop: 3 },
   docType: {
     fontSize: 12,
     color: '#666',
@@ -866,12 +1017,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     marginTop: 4,
   },
-  iconGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginLeft: 10,
-  },
+  iconGroup: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 8 },
   docAction: {
     fontSize: 22,
     marginHorizontal: 5,
@@ -889,19 +1035,21 @@ const styles = StyleSheet.create({
     left: -10,
   },
   uploadButton: {
-    backgroundColor: '#2E7D32',
-    paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: 'center',
-    marginTop: 20,
-  },
+  backgroundColor: '#2E7D32',
+  paddingVertical: 8,
+  paddingHorizontal: 16,
+  borderRadius: 8,
+  alignItems: 'center',
+  justifyContent: 'center',
+  marginLeft: 12,
+},
   uploadButtonDisabled: {
     backgroundColor: '#81C784',
   },
   uploadButtonText: {
     color: '#fff',
     fontWeight: 'bold',
-    fontSize: 16,
+    fontSize: 14,
   },
   modalOverlay: {
     flex: 1,

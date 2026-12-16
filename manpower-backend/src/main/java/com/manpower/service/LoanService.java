@@ -8,9 +8,11 @@ import com.manpower.repository.LoanRepository;
 import com.manpower.repository.MemberRepository;
 import com.manpower.repository.GroupRepository;
 import com.manpower.repository.ContributionRepository;
+import com.manpower.enums.LoanStatuses;
 import com.manpower.enums.MemberRole;
 import com.manpower.enums.MemberStatus;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.persistence.EntityNotFoundException;
@@ -38,6 +40,13 @@ public class LoanService {
 
     @Autowired
     private ContributionRepository contributionRepository;
+
+    /**
+     * When true, a member can submit an application the AI rejected so the group admin can
+     * review it (and overturn it if they disagree). Set loan.review.allow-ai-rejected=false to disable.
+     */
+    @Value("${loan.review.allow-ai-rejected:true}")
+    private boolean allowReviewOfAiRejections;
 
     // ============ EXISTING METHODS (Keep all your current functionality) ============
 
@@ -78,9 +87,11 @@ public class LoanService {
             throw new IllegalArgumentException("ML Decision Log ID does not match the latest decision for this member.");
         }
 
-        if (!"APPROVE".equals(mlDecision.getFinalRecommendation()) && 
-            !"APPROVE_WITH_CAUTION".equals(mlDecision.getFinalRecommendation())) {
-            throw new IllegalArgumentException("ML decision is not approved. Current recommendation: " + mlDecision.getFinalRecommendation());
+        String aiRecommendation = normalizeRecommendation(mlDecision.getFinalRecommendation());
+        boolean aiApproves = "APPROVE".equals(aiRecommendation) || "APPROVE_WITH_CAUTION".equals(aiRecommendation);
+        boolean aiRejects = "REJECT".equals(aiRecommendation);
+        if (!aiApproves && !(aiRejects && allowReviewOfAiRejections)) {
+            throw new IllegalArgumentException("This AI decision cannot be submitted. Current recommendation: " + mlDecision.getFinalRecommendation());
         }
 
         // 2.5 Validate guarantor if present
@@ -95,12 +106,10 @@ public class LoanService {
         }
 
         // 3. Use the REQUESTED amount, not eligibility amount
-        if (loan.getMlApprovedAmount() != null && loan.getMlApprovedAmount().compareTo(BigDecimal.ZERO) > 0) {
-            loan.setAmount(loan.getMlApprovedAmount());
-        } else {
-            // Fallback to requested amount from ML decision
-            loan.setAmount(BigDecimal.valueOf(mlDecision.getRequestedAmount()));
-        }
+        // The amount always comes from the stored AI decision, never from the client.
+        BigDecimal decisionAmount = BigDecimal.valueOf(mlDecision.getRequestedAmount());
+        loan.setAmount(decisionAmount);
+        loan.setMlApprovedAmount(decisionAmount);
 
         // 4. Set ML metadata
         loan.setMlRiskLevel(mlDecision.getLoanRisk());
@@ -250,8 +259,8 @@ public class LoanService {
     loan.setStatus("PENDING_GUARANTOR");
     System.out.println("✅ Loan set to PENDING_GUARANTOR - waiting for guarantor: " + loan.getGuarantor().getId());
 } else {
-    loan.setStatus("APPROVED");
-    System.out.println("✅ Loan set to APPROVED - no guarantor required");
+    loan.setStatus(LoanStatuses.PENDING_ADMIN_REVIEW);
+    System.out.println("✅ Loan set to PENDING_ADMIN_REVIEW - no guarantor required");
 }
     }
 
@@ -277,6 +286,14 @@ public class LoanService {
 
         loan.setCalculatedInterest(interest);
         loan.setOutstandingBalance(totalRepayable);
+    }
+
+    /** Normalises "APPROVE WITH CAUTION" / "approve-with-caution" to APPROVE_WITH_CAUTION. */
+    private String normalizeRecommendation(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.trim().toUpperCase().replace(' ', '_').replace('-', '_');
     }
 
     /**
@@ -379,7 +396,7 @@ public class LoanService {
         
         List<Loan> activeLoans = loanRepository.findByMemberAndStatusIn(
             member,
-            Arrays.asList("APPROVED", "ACTIVE", "PENDING", "PENDING_GUARANTOR")
+            Arrays.asList("APPROVED", "ACTIVE", "PENDING", "PENDING_GUARANTOR", "PENDING_ADMIN_REVIEW")
         );
         
         return activeLoans.stream()
@@ -451,11 +468,11 @@ public boolean validateGuarantor(String guarantorId, BigDecimal guaranteeAmount)
             throw new IllegalArgumentException("You are not the guarantor for this loan");
         }
         
-        // Update loan status to APPROVED
-        loan.setStatus("APPROVED");
+        // Guarantor accepted: the loan now waits for the group admin's decision (human in the loop)
+        loan.setStatus(LoanStatuses.PENDING_ADMIN_REVIEW);
         loan.setModifiedOn(new Date());
         
-        System.out.println("✅ Guarantor " + guarantorId + " accepted loan " + loanId + " - Status changed to APPROVED");
+        System.out.println("✅ Guarantor " + guarantorId + " accepted loan " + loanId + " - Status changed to PENDING_ADMIN_REVIEW");
         
         return loanRepository.save(loan);
     }

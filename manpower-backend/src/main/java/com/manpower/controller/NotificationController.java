@@ -16,7 +16,7 @@ import java.util.Optional;
 import java.util.Set; // Import for Set
 import java.util.UUID;
 
-@CrossOrigin(origins = {"http://localhost:8081", "http://192.168.0.102:8081"})
+
 @RestController
 @RequestMapping("/api/notifications")
 public class NotificationController {
@@ -96,5 +96,20 @@ public class NotificationController {
         }
         List<Notification> updatedNotifications = notificationService.markNotificationsAsRead(notificationIds);
         return ResponseEntity.ok(updatedNotifications); // Returns 200 OK with the list of updated notifications
+    }
+
+        @Operation(summary = "Mark a notification as sent to WhatsApp")
+    @PatchMapping("/{id}/whatsapp-sent")
+    public ResponseEntity<Notification> markWhatsappSent(@PathVariable String id) {
+        Optional<Notification> opt = notificationService.getNotificationById(id);
+        if (!opt.isPresent()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+        Notification n = opt.get();
+        if (n.isWhatsappSent()) {
+            return ResponseEntity.ok(n); // already sent, nothing to do
+        }
+        n.setWhatsappSent(true);
+        return ResponseEntity.ok(notificationService.saveNotification(n));
     }
 }

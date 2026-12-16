@@ -12,6 +12,7 @@ import {
   Platform,
   Modal,
   TextInput,
+  useWindowDimensions,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -20,25 +21,9 @@ import { WebView } from 'react-native-webview';
 import { Picker } from '@react-native-picker/picker';
 import { Ionicons } from '@expo/vector-icons';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// ✅ Cross-platform alert function
-const showAlert = (title: string, message: string, buttons?: any[]) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    if (buttons && buttons.length > 0) {
-      const result = window.confirm(`${title}\n${message}`);
-      if (result && buttons[0]?.onPress) {
-        buttons[0].onPress();
-      }
-    } else {
-      window.alert(`${title}\n${message}`);
-    }
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, buttons || [{ text: 'OK' }]);
-  }
-};
+
 
 type UserRole = 'SuperAdmin' | 'GroupAdmin' | 'Member';
 type Meeting = {
@@ -59,8 +44,33 @@ type Meeting = {
   duration?: number;
 };
 
+const toWhatsappNumber = (phone?: string) => {
+  const digits = (phone || '').replace(/\D/g, '');
+  return digits.startsWith('0') ? '254' + digits.slice(1) : digits;
+};
+
+const buildMeetingText = (m: Meeting) => {
+  const date = new Date(`${m.meetingDate}T00:00:00`).toLocaleDateString('en-GB', {
+    weekday: 'short', day: 'numeric', month: 'short',
+  });
+  const words = (m.agenda || '').trim().split(/\s+/).filter(Boolean);
+  const preview = words.length ? `: ${words.slice(0, 3).join(' ')}...` : '';
+  return `Join meeting on ${date}${preview}\nSee more on the Manpower meetings page.`;
+};
+
+const isPastMeeting = (m: Meeting) => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return new Date(`${m.meetingDate}T00:00:00`) < today;
+};
+
+const audienceKey = (m: Meeting) =>
+  m.targetAudience === 'GroupAdmins' ? 'admins' : m.group?.id || '';
+
 function MeetingManagementScreen(): React.JSX.Element {
   const navigation = useNavigation();
+    const { width } = useWindowDimensions();
+  const isPhone = width < 768;
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
@@ -107,6 +117,209 @@ function MeetingManagementScreen(): React.JSX.Element {
     meetingLink: string;
     meetingTitle: string;
   } | null>(null);
+
+    const [recipients, setRecipients] = useState<Record<string, any[]>>({});
+  const [whatsappMeetingId, setWhatsappMeetingId] = useState<string | null>(null);
+    const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [menuMeeting, setMenuMeeting] = useState<Meeting | null>(null);
+
+  // Popup modal (replaces window.alert / Alert.alert)
+  const [popup, setPopup] = useState<{
+    title: string;
+    message: string;
+    buttons?: { text: string; onPress?: () => void }[];
+  } | null>(null);
+  const showAlert = (title: string, message: string, buttons?: { text: string; onPress?: () => void }[]) =>
+    setPopup({ title, message, buttons });
+  const closePopup = () => setPopup(null);
+
+  const renderPopup = () => (
+    <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+      <View style={styles.popupOverlay}>
+        <View style={styles.popupCard}>
+          <Text style={styles.popupTitle}>{popup?.title}</Text>
+          <Text style={styles.popupMessage}>{popup?.message}</Text>
+          <View style={styles.popupRow}>
+            {(popup?.buttons?.length ? popup.buttons : [{ text: 'OK', onPress: undefined }]).map((b, i) => (
+              <TouchableOpacity
+                key={i}
+                style={styles.popupBtn}
+                onPress={() => {
+                  setPopup(null);
+                  b.onPress?.();
+                }}
+              >
+                <Text style={styles.popupBtnText}>{b.text}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+
+  const loadRecipients = async () => {
+    if (!currentUser || currentUser.role === 'Member') return;
+    try {
+      const keys = Array.from(
+        new Set(meetings.filter(canUserManageMeeting).map(audienceKey).filter(Boolean))
+      );
+      const entries = await Promise.all(
+        keys.map(async (key) => {
+          const url = key === 'admins' ? `${BASE_URL}/members` : `${BASE_URL}/members/by-group/${key}`;
+          const res = await fetch(url);
+          if (!res.ok) throw new Error('Could not load members');
+          const list = await res.json();
+          return [key, list.filter((m: any) =>
+            m.status === 'Active' &&
+            m.email !== currentUser.email &&
+            (key === 'admins' ? m.role === 'GroupAdmin' : m.role !== 'SuperAdmin')
+          )];
+        })
+      );
+      setRecipients(Object.fromEntries(entries));
+    } catch (error) {
+      console.error('❌ Members error:', error);
+    }
+  };
+
+  useEffect(() => {
+    loadRecipients();
+  }, [meetings]);
+
+  const isSent = (meeting: any, memberId: string) =>
+    (meeting.whatsappSentTo || '').includes(memberId);
+
+  const sendMeetingWhatsapp = async (meeting: Meeting, member: any) => {
+    const phone = toWhatsappNumber(member.phoneNumber);
+    if (!phone) {
+      showAlert('No phone number', 'This member has no phone number.');
+      return;
+    }
+    try {
+      await Linking.openURL(`https://wa.me/${phone}?text=${encodeURIComponent(buildMeetingText(meeting))}`);
+      const res = await fetch(`${BASE_URL}/meetings/${meeting.id}/whatsapp-sent/${member.id}`, { method: 'PATCH' });
+      if (!res.ok) throw new Error('Could not save status');
+      const updated = await res.json();
+      setMeetings((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } catch (error) {
+      showAlert('Error', 'Could not complete the WhatsApp send.');
+    }
+  };
+
+        const renderWhatsappIcon = (meeting: Meeting) => {
+    const list = recipients[audienceKey(meeting)] || [];
+    if (list.length === 0 || isPastMeeting(meeting)) return null;
+    const done = list.filter((m) => isSent(meeting, m.id)).length;
+
+    if (done === list.length) {
+      return (
+        <View style={[styles.labelBtn, styles.iconBtnDone]}>
+          <Ionicons name="checkmark-done" size={14} color="#2E7D32" />
+          {!isPhone && <Text style={[styles.labelBtnText, { color: '#2E7D32' }]}>Sent</Text>}
+        </View>
+      );
+    }
+    return (
+      <TouchableOpacity
+        style={[styles.labelBtn, styles.iconBtnWa]}
+        onPress={() => setWhatsappMeetingId(meeting.id)}
+      >
+        <Ionicons name="logo-whatsapp" size={14} color="#fff" />
+        <Text style={styles.labelBtnText}>
+          {isPhone ? `${done}/${list.length}` : `WhatsApp ${done}/${list.length}`}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
+
+  const renderWhatsappModal = () => {
+    const meeting = meetings.find((m) => m.id === whatsappMeetingId);
+    if (!meeting) return null;
+
+    return (
+      <Modal visible transparent animationType="fade" onRequestClose={() => setWhatsappMeetingId(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContainer}>
+            <Text style={styles.modalTitle}>Send to WhatsApp</Text>
+            <ScrollView style={{ maxHeight: 300, marginTop: 12 }}>
+              {(recipients[audienceKey(meeting)] || []).map((m) => (
+                <View key={m.id} style={styles.waRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardDetail}>{m.firstName} {m.lastName}</Text>
+                    <Text style={styles.debugText}>{m.phoneNumber || 'No phone'}</Text>
+                  </View>
+                  {isSent(meeting, m.id) ? (
+                    <Text style={styles.waDoneText}>Sent ✓</Text>
+                  ) : (
+                    <TouchableOpacity style={styles.waButton} onPress={() => sendMeetingWhatsapp(meeting, m)}>
+                      <Text style={styles.waButtonText}>Send</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ))}
+            </ScrollView>
+            <TouchableOpacity style={{ alignItems: 'center', paddingTop: 14 }} onPress={() => setWhatsappMeetingId(null)}>
+              <Text style={styles.modalCancelText}>Send later</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+    const renderMenuModal = () => {
+    const meeting = menuMeeting;
+    if (!meeting) return null;
+    const list = recipients[audienceKey(meeting)] || [];
+    const done = list.filter((m) => isSent(meeting, m.id)).length;
+    const showWa = list.length > 0 && !isPastMeeting(meeting);
+
+    return (
+      <Modal visible transparent animationType="fade" onRequestClose={() => setMenuMeeting(null)}>
+        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setMenuMeeting(null)}>
+          <View style={styles.menuCard}>
+            <Text style={styles.menuTitle} numberOfLines={1}>{meeting.title}</Text>
+
+            {showWa && (
+              <TouchableOpacity
+                style={styles.menuItem}
+                onPress={() => {
+                  setMenuMeeting(null);
+                  setWhatsappMeetingId(meeting.id);
+                }}
+              >
+                <Ionicons name="logo-whatsapp" size={20} color="#25D366" />
+                <Text style={styles.menuItemText}>Send on WhatsApp ({done}/{list.length})</Text>
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => {
+                setMenuMeeting(null);
+                handleEditMeeting(meeting);
+              }}
+            >
+              <Ionicons name="create-outline" size={20} color="#F57C00" />
+              <Text style={styles.menuItemText}>Edit meeting</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => {
+                setMenuMeeting(null);
+                handleDeleteMeeting(meeting);
+              }}
+            >
+              <Ionicons name="trash-outline" size={20} color="#D32F2F" />
+              <Text style={[styles.menuItemText, { color: '#D32F2F' }]}>Delete meeting</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+    );
+  };
 
   // Load user data
   const loadUserData = async () => {
@@ -201,8 +414,9 @@ function MeetingManagementScreen(): React.JSX.Element {
         return;
       }
 
-      showAlert('Error', 'User data not found. Please login again.');
-      router.replace('/login');
+      showAlert('Error', 'User data not found. Please login again.', [
+        { text: 'OK', onPress: () => router.replace('/login') },
+      ]);
     } catch (error) {
       console.error('❌ Error loading legacy user data:', error);
       showAlert('Error', 'Failed to load user data');
@@ -948,7 +1162,7 @@ function MeetingManagementScreen(): React.JSX.Element {
 
             <View style={styles.modalButtonContainer}>
               <TouchableOpacity 
-                style={[styles.modalCancelButton, editingLoading && styles.buttonDisabled]}
+                style={[styles.modalButton, styles.modalCancelButton, editingLoading && styles.buttonDisabled]}
                 onPress={() => {
                   setShowEditModal(false);
                   setEditingMeeting(null);
@@ -959,7 +1173,7 @@ function MeetingManagementScreen(): React.JSX.Element {
               </TouchableOpacity>
 
               <TouchableOpacity 
-                style={[styles.modalConfirmButton, editingLoading && styles.buttonDisabled]}
+                style={[styles.modalButton, styles.modalConfirmButton, editingLoading && styles.buttonDisabled]}
                 onPress={handleUpdateMeeting}
                 disabled={editingLoading}
               >
@@ -1052,73 +1266,75 @@ function MeetingManagementScreen(): React.JSX.Element {
           <ActivityIndicator size="large" color="#2E7D32" />
           <Text style={styles.loadingText}>Loading user data...</Text>
         </View>
+        {renderPopup()}
       </SafeAreaView>
     );
   }
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.headerContainer}>
-        <View style={styles.logoNameWrapper}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <View style={styles.textLogoContainer}>
-            <Text style={styles.titleBlack}>MAN</Text>
-            <Text style={styles.titleRed}>POWER</Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {isPhone && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoNameWrapper}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <View style={styles.textLogoContainer}>
+              <Text style={styles.titleBlack}>MAN</Text>
+              <Text style={styles.titleRed}>POWER</Text>
+            </View>
+          </View>
+          <View style={styles.headerRight}>
+            <Text style={styles.userInfo}>
+              {currentUser.firstName} {currentUser.lastName} ({currentUser.role})
+            </Text>
+            <TouchableOpacity onPress={() => {
+              if (currentUser.role === 'SuperAdmin') {
+                router.push('/(superadmin)/dashboard');
+              } else if (currentUser.role === 'GroupAdmin') {
+                router.push('/(groupadmin)/dashboard');
+              } else {
+                router.push('/(member)/dashboard');
+              }
+            }}>
+              <Text style={styles.homeLink}>🏠 Home</Text>
+            </TouchableOpacity>
           </View>
         </View>
-        <View style={styles.headerRight}>
-          <Text style={styles.userInfo}>
-            {currentUser.firstName} {currentUser.lastName} ({currentUser.role})
-          </Text>
-          <TouchableOpacity onPress={() => {
-            if (currentUser.role === 'SuperAdmin') {
-              router.push('/(superadmin)/dashboard');
-            } else if (currentUser.role === 'GroupAdmin') {
-              router.push('/(groupadmin)/dashboard');
-            } else {
-              router.push('/(member)/dashboard');
-            }
-          }}>
-            <Text style={styles.homeLink}>🏠 Home</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      )}
 
       <ScrollView contentContainerStyle={styles.container}>
         <View style={styles.header}>
-          <Text style={styles.roleBadge}>{currentUser.role}</Text>
-          <Text style={styles.title}>{getScreenTitle()}</Text>
+          {/* <Text style={styles.roleBadge}>{currentUser.role}</Text> */}
+          <View style={styles.titleRow}>
+            <Text style={[styles.title, isPhone && styles.titlePhone]}>{getScreenTitle()}</Text>
+            {canScheduleMeetings() && (
+              <TouchableOpacity style={styles.scheduleButton} onPress={goToScheduleMeeting}>
+                <Text style={[styles.scheduleText, isPhone && styles.scheduleTextPhone]}>
+                  {isPhone ? '➕ Schedule Meeting' : '➕ Schedule New Meeting'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
           <Text style={styles.subtitle}>{getSubtitle()}</Text>
         </View>
 
-        {canScheduleMeetings() && (
-          <TouchableOpacity style={styles.scheduleButton} onPress={goToScheduleMeeting}>
-            <Text style={styles.scheduleText}>➕ Schedule New Meeting</Text>
-          </TouchableOpacity>
-        )}
-
-                {/* 👇 SEARCH BAR */}
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={18} color="#888" style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search meetings by title, agenda, or group..."
-            placeholderTextColor="#999"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={18} color="#999" />
-            </TouchableOpacity>
-          )}
+        <View style={styles.sectionRow}>
+          <View style={styles.searchContainer}>
+            <Ionicons name="search" size={16} color="#888" style={styles.searchIcon} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder={isPhone ? 'Search...' : 'Search by title, agenda, or group...'}
+              placeholderTextColor="#999"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={16} color="#999" />
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
-
-        <Text style={styles.sectionHeader}>
-          {currentUser.role === 'SuperAdmin' ? '📋 All Meetings' : '📋 My Meetings'}
-          {searchQuery.trim() && ` (${filteredMeetings.length} found)`}
-        </Text>
 
                 {loading ? (
           <ActivityIndicator size="large" color="#2E7D32" style={{ marginTop: 20 }} />
@@ -1133,33 +1349,54 @@ function MeetingManagementScreen(): React.JSX.Element {
           </Text>
         ) : (
           filteredMeetings.map((meeting: Meeting) => (
-            <View key={meeting.id} style={styles.card}>
-              <Text style={styles.cardTitle}>{meeting.title}</Text>
-              <Text style={styles.cardDetail}>📅 {meeting.meetingDate}</Text>
-              <Text style={styles.cardDetail}>🕒 {meeting.meetingTime}</Text>
-
-              {meeting.meetingType && (
-                <View style={styles.typeBadgeContainer}>
-                  <Text style={[
-                    styles.typeBadge,
-                    meeting.meetingType === 'webview' && styles.inAppBadge,
-                    meeting.meetingType === 'zoom' && styles.zoomBadge,
-                    meeting.meetingType === 'teams' && styles.teamsBadge,
-                    meeting.meetingType === 'google_meet' && styles.googleBadge,
-                  ]}>
-                    {meeting.meetingType === 'webview' && '📱 In-App'}
-                    {meeting.meetingType === 'zoom' && '🔵 Zoom'}
-                    {meeting.meetingType === 'teams' && '💙 Teams'}
-                    {meeting.meetingType === 'google_meet' && '💚 Google Meet'}
-                    {meeting.meetingType === 'in_person' && '📍 In-Person'}
+                        <View key={meeting.id} style={styles.card}>
+                            {/* Always visible */}
+              <View style={styles.lineRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { marginBottom: 2 }]} numberOfLines={2}>
+                    {meeting.title}
+                  </Text>
+                  <Text style={[styles.cardDetail, { marginBottom: 0 }]}>
+                    📅 {meeting.meetingDate}   🕒 {meeting.meetingTime?.slice(0, 5)}
                   </Text>
                 </View>
-              )}
+
+                {meeting.meetingLink && (
+                  <TouchableOpacity
+                    style={[
+                      styles.labelBtn,
+                      meeting.meetingType === 'webview' ? styles.iconBtnGreen : styles.iconBtnBlue,
+                    ]}
+                    onPress={() => handleJoinMeeting(meeting)}
+                  >
+                    <Ionicons name="videocam" size={14} color="#fff" />
+                    <Text style={styles.labelBtnText}>Join</Text>
+                  </TouchableOpacity>
+                )}
+
+                {canUserManageMeeting(meeting) && (
+                  <TouchableOpacity style={styles.moreBtn} onPress={() => setMenuMeeting(meeting)}>
+                    <Ionicons name="ellipsis-horizontal" size={20} color="#555" />
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={styles.chevronButton}
+                  onPress={() => setExpandedId(expandedId === meeting.id ? null : meeting.id)}
+                  activeOpacity={0.6}
+                >
+                  <Ionicons
+                    name={expandedId === meeting.id ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color="#666"
+                  />
+                </TouchableOpacity>
+              </View>
 
               {meeting.meetingLink && (
                 <View style={styles.linkContainer}>
-                  <Text style={styles.cardLink}>🔗 {meeting.meetingLink}</Text>
-                  <TouchableOpacity 
+                  <Text style={styles.cardLink} numberOfLines={1}>🔗 {meeting.meetingLink}</Text>
+                  <TouchableOpacity
                     style={styles.copyButton}
                     onPress={() => copyLinkToClipboard(meeting.meetingLink!)}
                   >
@@ -1167,50 +1404,40 @@ function MeetingManagementScreen(): React.JSX.Element {
                   </TouchableOpacity>
                 </View>
               )}
-              
-              {meeting.agenda && (
-                <Text style={styles.cardAgenda}>📝 {meeting.agenda}</Text>
-              )}
-              
-              {meeting.group && (
-                <Text style={styles.cardDetail}>👥 Group: {meeting.group.groupName}</Text>
-              )}
-              
-              <Text style={styles.cardDetail}>🎯 {meeting.targetAudience}</Text>
-              <Text style={styles.cardDetail}>👤 Called by: {meeting.calledByRole}</Text>
 
-              {currentUser.groupId && meeting.group?.id === currentUser.groupId && (
-                <Text style={styles.yourGroupBadge}>Your Group</Text>
-              )}
+                            {/* Only when opened */}
+              {expandedId === meeting.id && (
+                <View>
+                  {meeting.meetingLink && (
+                    <View style={styles.linkContainer}>
+                      <Text style={styles.cardLink} numberOfLines={1}>🔗 {meeting.meetingLink}</Text>
+                      <TouchableOpacity
+                        style={styles.copyButton}
+                        onPress={() => copyLinkToClipboard(meeting.meetingLink!)}
+                      >
+                        <Text style={styles.copyButtonText}>📋 Copy</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                  <View style={styles.agendaBox}>
+                    <Text style={styles.detailLabel}>📝 Agenda</Text>
+                    <Text style={styles.detailValue}>{meeting.agenda || '-'}</Text>
+                  </View>
 
-              {meeting.meetingLink && (
-                <TouchableOpacity 
-                  style={[
-                    styles.joinButton,
-                    meeting.meetingType === 'webview' && styles.inAppJoinButton
-                  ]}
-                  onPress={() => handleJoinMeeting(meeting)}
-                >
-                  <Text style={styles.joinButtonText}>
-                    {meeting.meetingType === 'webview' ? '📱 Join In-App Meeting' : '🎥 Join Meeting'}
-                  </Text>
-                </TouchableOpacity>
-              )}
-
-              {canUserManageMeeting(meeting) && (
-                <View style={styles.managementActions}>
-                  <TouchableOpacity 
-                    style={styles.editButton}
-                    onPress={() => handleEditMeeting(meeting)}
-                  >
-                    <Text style={styles.editButtonText}>✏️ Edit</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity 
-                    style={styles.deleteButton}
-                    onPress={() => handleDeleteMeeting(meeting)}
-                  >
-                    <Text style={styles.deleteButtonText}>🗑️ Delete</Text>
-                  </TouchableOpacity>
+                  <View style={styles.metaRow}>
+                    <View style={styles.metaItem}>
+                      <Text style={styles.detailLabel}>👥 Group</Text>
+                      <Text style={styles.detailValue}>{meeting.group?.groupName || '-'}</Text>
+                    </View>
+                    <View style={styles.metaItem}>
+                      <Text style={styles.detailLabel}>🎯 Audience</Text>
+                      <Text style={styles.detailValue}>{meeting.targetAudience}</Text>
+                    </View>
+                    <View style={styles.metaItem}>
+                      <Text style={styles.detailLabel}>👤 Called by</Text>
+                      <Text style={styles.detailValue}>{meeting.calledByRole}</Text>
+                    </View>
+                  </View>
                 </View>
               )}
             </View>
@@ -1223,6 +1450,9 @@ function MeetingManagementScreen(): React.JSX.Element {
       {renderJoinModal()}
       {renderEditModal()}
       {renderInAppMeeting()}
+      {renderWhatsappModal()}
+      {renderMenuModal()}
+      {renderPopup()}
     </SafeAreaView>
   );
 }
@@ -1243,26 +1473,32 @@ const styles = StyleSheet.create({
     borderBottomColor: '#A5D6A7',
   },
 
-    searchContainer: {
+      sectionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+  },
+  searchContainer: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
-    borderRadius: 10,
+    borderRadius: 20,
     paddingHorizontal: 12,
-    paddingVertical: 4,
-    marginBottom: 16,
     borderWidth: 1,
     borderColor: '#E0E0E0',
-    elevation: 1,
   },
   searchIcon: {
     marginRight: 8,
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
+    minWidth: 0,
+    fontSize: 13,
     color: '#333',
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
   logoNameWrapper: {
     flexDirection: 'row',
@@ -1319,11 +1555,21 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     marginBottom: 8,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 8,
+  },
   title: {
+    flex: 1,
     fontSize: 24,
     fontWeight: 'bold',
     color: '#2E7D32',
-    marginBottom: 8,
+  },
+  titlePhone: {
+    fontSize: 19,
   },
   subtitle: {
     fontSize: 16,
@@ -1333,8 +1579,6 @@ const styles = StyleSheet.create({
   sectionHeader: {
     fontSize: 18,
     fontWeight: 'bold',
-    marginTop: 20,
-    marginBottom: 15,
     color: '#2E7D32',
   },
   card: {
@@ -1424,24 +1668,81 @@ const styles = StyleSheet.create({
   },
   scheduleButton: {
     backgroundColor: '#388E3C',
-    padding: 15,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 8,
-    alignItems: 'center',
-    marginBottom: 20,
     elevation: 2,
   },
   scheduleText: {
     color: '#fff',
     fontWeight: 'bold',
-    fontSize: 16,
+    fontSize: 14,
+  },
+  scheduleTextPhone: {
+    fontSize: 12,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  iconBtn: {
+    height: 32,
+    minWidth: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBtnWide: { flexDirection: 'row', gap: 4, paddingHorizontal: 8 },
+  iconBtnWa: { backgroundColor: '#25D366' },
+  iconBtnDone: { backgroundColor: '#E8F5E9' },
+  iconBtnGreen: { backgroundColor: '#4CAF50' },
+  iconBtnBlue: { backgroundColor: '#1976D2' },
+  iconBtnEdit: { backgroundColor: '#FFB74D' },
+  iconBtnDelete: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#E57373' },
+  iconBtnCount: { color: '#fff', fontSize: 11, fontWeight: 'bold' },
+    cardDetails: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 8,
+  },
+  detailItem: {
+    maxWidth: '40%',
+  },
+  detailItemPhone: {
+    width: '47%',
+    maxWidth: '47%',
+  },
+  detailLabel: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    color: '#2E7D32',
+    marginBottom: 2,
+  },
+  detailValue: {
+    fontSize: 14,
+    color: '#444',
+  },
+  halfButton: {
+    flexGrow: 1,
+    flexBasis: '45%',
+    alignItems: 'center',
+  },
+    chevronButton: {
+    padding: 4,
   },
   joinButton: {
     backgroundColor: '#1976D2',
-    padding: 10,
-    borderRadius: 6,
-    alignItems: 'center',
-    marginTop: 10,
-    elevation: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 4,
   },
   inAppJoinButton: {
     backgroundColor: '#4CAF50',
@@ -1449,7 +1750,7 @@ const styles = StyleSheet.create({
   joinButtonText: {
     color: '#fff',
     fontWeight: 'bold',
-    fontSize: 14,
+    fontSize: 12,
   },
   noMeetingsText: {
     color: '#777',
@@ -1470,10 +1771,11 @@ const styles = StyleSheet.create({
   },
   managementActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 10,
-    paddingTop: 10,
+    gap: 8,
+    marginTop: 8,
+    paddingTop: 8,
     borderTopWidth: 1,
     borderTopColor: '#eee',
   },
@@ -1488,14 +1790,16 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: 'bold',
   },
-  deleteButton: {
-    backgroundColor: '#E57373',
+    deleteButton: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#E57373',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 4,
   },
   deleteButtonText: {
-    color: '#fff',
+    color: '#D32F2F',
     fontSize: 12,
     fontWeight: 'bold',
   },
@@ -1732,22 +2036,16 @@ const styles = StyleSheet.create({
   modalScrollView: {
     maxHeight: '70%',
   },
-  modalButtonContainer: {
+    modalButtonContainer: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 20,
-    paddingTop: 10,
+    gap: 12,
+    marginTop: 16,
+    paddingTop: 14,
     borderTopWidth: 1,
     borderTopColor: '#eee',
   },
-  modalConfirmButton: {
+    modalConfirmButton: {
     backgroundColor: '#2E7D32',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 8,
-    flex: 1,
-    marginLeft: 10,
-    alignItems: 'center',
   },
   modalConfirmText: {
     color: 'white',
@@ -1793,6 +2091,83 @@ const styles = StyleSheet.create({
   buttonDisabled: {
     opacity: 0.6,
   },
+    waButton: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    backgroundColor: '#25D366', borderRadius: 4, paddingHorizontal: 12, paddingVertical: 6,
+  },
+  waButtonText: { color: '#fff', fontSize: 12, fontWeight: 'bold' },
+  waDoneText: { color: '#2E7D32', fontSize: 12, fontWeight: 'bold', textAlign: 'center' },
+  waRow: {
+    flexDirection: 'row', alignItems: 'center', paddingVertical: 8,
+    borderBottomWidth: 1, borderBottomColor: '#F0F0F0',
+  },
+    popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 14, color: '#333', textAlign: 'center', marginBottom: 16, lineHeight: 20 },
+  popupRow: { flexDirection: 'row', gap: 10 },
+  popupBtn: { flex: 1, backgroundColor: '#2E7D32', paddingVertical: 11, borderRadius: 8, alignItems: 'center' },
+  popupBtnText: { color: '#FFF', fontWeight: 'bold', fontSize: 14 },
+    lineRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  labelBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    height: 28,
+    paddingHorizontal: 9,
+    borderRadius: 8,
+  },
+  labelBtnText: { color: '#fff', fontSize: 11, fontWeight: 'bold' },
+  chevronSpacer: { width: 28 },
+    moreBtn: {
+    height: 28,
+    width: 32,
+    borderRadius: 8,
+    backgroundColor: '#F1F3F4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuCard: {
+    width: '85%',
+    maxWidth: 340,
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    paddingVertical: 8,
+  },
+  menuTitle: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#333',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+  },
+  menuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  menuItemText: { fontSize: 15, color: '#333' },
+    agendaBox: {
+    marginTop: 10,
+    padding: 10,
+    backgroundColor: '#F7F9F7',
+    borderRadius: 8,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#eee',
+  },
+  metaItem: { flexGrow: 1, flexBasis: '28%', minWidth: 90 },
 });
 
 export default MeetingManagementScreen;

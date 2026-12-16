@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-@CrossOrigin(origins = {"http://localhost:8081", "http://192.168.0.102:8081"})
+
 @RestController
 @RequestMapping("/api/meetings")
 public class MeetingController {
@@ -220,6 +220,21 @@ public class MeetingController {
             e.printStackTrace();
             return new ResponseEntity<>(new ErrorResponse("Failed to update meeting: " + e.getMessage()), HttpStatus.INTERNAL_SERVER_ERROR);
         }
+    }
+
+        @PatchMapping("/{id}/whatsapp-sent/{memberId}")
+    public ResponseEntity<Meeting> markWhatsappSent(@PathVariable String id, @PathVariable String memberId) {
+        Optional<Meeting> opt = meetingService.getMeetingById(id);
+        if (!opt.isPresent()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+        Meeting m = opt.get();
+        String sent = m.getWhatsappSentTo() == null ? "" : m.getWhatsappSentTo();
+        if (!sent.contains(memberId)) {
+            m.setWhatsappSentTo(sent + memberId + ",");
+            m = meetingService.saveMeeting(m);
+        }
+        return ResponseEntity.ok(m);
     }
 
     @DeleteMapping("/{id}")

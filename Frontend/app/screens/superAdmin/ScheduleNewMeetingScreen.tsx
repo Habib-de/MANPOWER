@@ -14,7 +14,7 @@ import {
 import SuperAdminBottomNav from '../../components/SuperAdminBottomNav';
 import { useRouter } from 'expo-router';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 // Simulated session (can be dynamic later)
 const userRole: 'SuperAdmin' | 'GroupAdmin' = 'GroupAdmin';

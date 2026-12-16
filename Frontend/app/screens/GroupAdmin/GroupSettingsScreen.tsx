@@ -12,30 +12,21 @@ import {
   Platform,
   Switch,
   Modal,
+  useWindowDimensions,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { useRouter } from 'expo-router';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
-// Helper function for alerts
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+
 
 const GroupSettingsScreen = () => {
   const router = useRouter();
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;  
   
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -57,6 +48,16 @@ const GroupSettingsScreen = () => {
   // Store current settings for display
   const [currentSettings, setCurrentSettings] = useState<any>(null);
   const [nextDueDate, setNextDueDate] = useState<string>('');
+    const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+
+  const showAlert = (title: string, message: string, onOk?: () => void) =>
+    setPopup({ title, message, onOk });
+
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
 
   useEffect(() => {
     loadUserAndSettings();
@@ -531,22 +532,31 @@ const GroupSettingsScreen = () => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={styles.logoRow}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.header}>
+          <View style={styles.logoRow}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.back()}>
+            <Text style={styles.backToHome}>← Back</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Text style={styles.backToHome}>← Back</Text>
-        </TouchableOpacity>
-      </View>
+      )}
+      
 
       <ScrollView contentContainerStyle={styles.inner}>
-        <Text style={styles.title}>💰 Contribution Settings</Text>
-        <Text style={styles.subtitle}>Group: {groupName}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+          <Text style={[styles.title, { fontSize: isDesktop ? 24 : 18, textAlign: 'left', marginBottom: 0, flex: 1 }]}>
+            Contribution Settings
+          </Text>
+          <Text style={[styles.subtitle, { fontSize: isDesktop ? 15 : 12, textAlign: 'right', marginBottom: 0, marginLeft: 8 }]} numberOfLines={1}>
+            Group: {groupName}
+          </Text>
+        </View>
 
         {/* Current Settings Card */}
         {renderSettingsCard()}
@@ -554,6 +564,18 @@ const GroupSettingsScreen = () => {
 
       {/* Edit Modal */}
       {renderEditModal()}
+
+            <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtn} onPress={closePopup}>
+              <Text style={styles.popupOkText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* Persistent Bottom Navigation */}
       <GroupAdminBottomNav current="none" />
@@ -873,6 +895,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 16,
   },
+    popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupBtn: { backgroundColor: '#1976D2', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
 });
 
 export default GroupSettingsScreen;

@@ -3,6 +3,8 @@ package com.manpower.controller;
 import com.manpower.dto.GroupSettingsDTO;
 import com.manpower.entity.Group;
 import com.manpower.service.GroupService;
+import com.manpower.repository.GroupRepository;
+import org.springframework.security.core.Authentication;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -13,12 +15,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-@CrossOrigin(origins = {"http://localhost:8081", "http://192.168.0.102:8081"})
+
 @RestController
 @RequestMapping("/api/groups")
 public class GroupController {
 
     private final GroupService groupService;
+    @Autowired
+    private GroupRepository groupRepository;
 
     @Autowired
     public GroupController(GroupService groupService) {
@@ -55,6 +59,39 @@ public class GroupController {
     @PutMapping("/{id}/terminate")
     public Group terminateGroup(@PathVariable String id) {
         return groupService.terminateGroup(id);
+    }
+
+        @PatchMapping("/{groupId}/details")
+    public ResponseEntity<?> updateGroupDetails(@PathVariable String groupId,
+                                                @RequestBody Map<String, String> body,
+                                                Authentication auth) {
+        Group group = groupRepository.findById(groupId).orElse(null);
+        if (group == null) return ResponseEntity.notFound().build();
+
+        boolean superAdmin = auth.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_SuperAdmin"));
+        if (!superAdmin && !auth.getName().equals(group.getCreatedBy())) {
+            return ResponseEntity.status(403).build();
+        }
+
+        String name = body.get("groupName");
+        String status = body.get("status");
+        if (name == null || name.trim().isEmpty() || name.trim().length() > 100) {
+            return ResponseEntity.badRequest().build();
+        }
+        if (status != null && !status.equals(group.getStatus())) {
+            boolean allowed = status.equals("Active") || status.equals("Inactive");
+            if (!allowed || "Terminated".equals(group.getStatus())) {
+                return ResponseEntity.badRequest().build();
+            }
+            group.setStatus(status);
+        }
+
+        group.setGroupName(name.trim());
+        group.setDescription(body.get("description"));
+        group.setModifiedBy(auth.getName());
+        groupRepository.save(group);
+        return ResponseEntity.ok().build();
     }
     
     // ========== NEW EDIT GROUP ENDPOINT (CONTRIBUTION SETTINGS) ==========

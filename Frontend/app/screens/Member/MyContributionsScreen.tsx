@@ -14,12 +14,14 @@ import {
   ScrollView,
   ActivityIndicator,
   ViewStyle,
+  useWindowDimensions,  
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MemberBottomNav from '../../components/MemberBottomNav';
+import ContributionOverview, { AppPopup } from '../../components/ContributionOverview';
 
-const BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL as BASE_URL } from '../../../utils/config';
 
 interface Contribution {
   id: string;
@@ -87,6 +89,10 @@ interface VolunteerCampaign {
 }
 
 export default function MyContributionsScreen() {
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768; 
+  const [popup, setPopup] = useState<{ title: string; message: string } | null>(null);
+  const showAlert = (title: string, message: string) => setPopup({ title, message });
   const [contributions, setContributions] = useState<Contribution[]>([]);
   const [filterType, setFilterType] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -511,19 +517,19 @@ const getTotalDueAmount = (contribution: PendingContribution): number => {
 
   const handleMpesaPayment = async () => {
     if (!amount || !userId || !phoneNumber) {
-      Alert.alert('Error', 'Please fill in all the required fields');
+      showAlert('Error', 'Please fill in all the required fields');
       return;
     }
 
     if (!groupId) {
-      Alert.alert('Group Information Missing', 'We could not find your group information. Please try logging out and logging back in.');
+      showAlert('Group Information Missing', 'We could not find your group information. Please try logging out and logging back in.');
       return;
     }
 
     // VALIDATION: For Contribution, check if amount matches the pending contribution amount INCLUDING PENALTY
 if (transactionType === 'Contribution') {
   if (!selectedPendingContribution) {
-    Alert.alert('Error', 'Please select a pending contribution to pay');
+    showAlert('Error', 'Please select a pending contribution to pay');
     return;
   }
   
@@ -533,7 +539,7 @@ if (transactionType === 'Contribution') {
   const penaltyAmount = selectedPendingContribution.penaltyApplied || 0;
   
   if (enteredAmount !== totalDue) {
-    Alert.alert(
+    showAlert(
       'Invalid Amount', 
       `You must pay the full amount of KES ${totalDue.toLocaleString()}:\n\n` +
       `• Contribution: KES ${originalAmount.toLocaleString()}\n` +
@@ -545,7 +551,7 @@ if (transactionType === 'Contribution') {
 }
 
     if (transactionType === 'volunteer' && !selectedCampaign) {
-      Alert.alert('Error', 'Please select a volunteer campaign to contribute to');
+      showAlert('Error', 'Please select a volunteer campaign to contribute to');
       return;
     }
 
@@ -553,7 +559,7 @@ if (transactionType === 'Contribution') {
     const cleanedPhone = phoneNumber.trim();
     
     if (!phoneRegex.test(cleanedPhone)) {
-      Alert.alert('Invalid Phone Number', 'Please enter a valid Kenyan phone number (e.g., 0712345678)');
+      showAlert('Invalid Phone Number', 'Please enter a valid Kenyan phone number (e.g., 0712345678)');
       return;
     }
 
@@ -598,7 +604,7 @@ if (transactionType === 'Contribution') {
       const result = await response.json();
       
       if (result.status === 200) {
-        Alert.alert(
+        showAlert(
           '✅ STK Push Sent',
           'Check your phone for M-Pesa prompt. Enter PIN to complete payment.'
         );
@@ -616,11 +622,11 @@ if (transactionType === 'Contribution') {
           fetchUserPendingContributions(userId);
         }, 5000);
       } else {
-        Alert.alert('❌ Failed', result.message || 'Payment initiation failed');
+        showAlert('❌ Failed', result.message || 'Payment initiation failed');
       }
     } catch (err: any) {
       console.error('Payment error:', err);
-      Alert.alert('Error', err.message || 'Network error');
+      showAlert('Error', err.message || 'Network error');
     } finally {
       setIsProcessingPayment(false);
     }
@@ -697,21 +703,23 @@ if (transactionType === 'Contribution') {
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.headerContainer}>
-        <View style={styles.logoContainer}>
-          <Image
-            source={require('../../../assets/images/logo.png')}
-            style={styles.logo}
-          />
-          <Text style={styles.brandText}>
-            <Text style={styles.brandMan}>MAN</Text>
-            <Text style={styles.brandPower}>POWER</Text>
-          </Text>
+            {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={styles.logoContainer}>
+            <Image
+              source={require('../../../assets/images/logo.png')}
+              style={styles.logo}
+            />
+            <Text style={styles.brandText}>
+              <Text style={styles.brandMan}>MAN</Text>
+              <Text style={styles.brandPower}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(member)/dashboard')}>
+            <Text style={styles.returnButton}>🏠 Dashboard</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(member)/dashboard')}>
-          <Text style={styles.returnButton}>🏠 Dashboard</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
       {!groupId && (
         <View style={styles.debugWarning}>
@@ -724,110 +732,20 @@ if (transactionType === 'Contribution') {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={true}
       >
-        <Text style={styles.title}>My Contributions</Text>
+        {/* <Text style={styles.title}>My Contributions</Text> */}
 
-        {/* Next Due Date Info */}
-        {nextDueDate && groupExpectedAmount > 0 && (
-          <View style={styles.nextDueCard}>
-            <Text style={styles.nextDueIcon}>📅</Text>
-            <View style={styles.nextDueContent}>
-              <Text style={styles.nextDueLabel}>Next Contribution Due:</Text>
-              <Text style={styles.nextDueDate}>{nextDueDate}</Text>
-              <Text style={styles.nextDueAmount}>KES {groupExpectedAmount.toLocaleString()}</Text>
-            </View>
-          </View>
-        )}
-
-        {/* Pending Contributions Alert */}
-        {pendingContributions.length > 0 && (
-          <View style={styles.pendingAlert}>
-            <Text style={styles.pendingAlertIcon}>⏳</Text>
-            <View style={styles.pendingAlertContent}>
-              <Text style={styles.pendingAlertTitle}>
-                You have {pendingContributions.length} pending contribution(s)
-              </Text>
-              <Text style={styles.pendingAlertAmount}>
-                Total Due: KES {totalPendingAmount.toLocaleString()}
-              </Text>
-            </View>
-            <TouchableOpacity 
-              style={styles.pendingAlertButton}
-              onPress={handleOpenContributionModal}
-            >
-              <Text style={styles.pendingAlertButtonText}>Pay Now</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Penalty Alert */}
-        {totalPenalties > 0 && (
-          <View style={styles.penaltyAlert}>
-            <Text style={styles.penaltyAlertIcon}>⚠️</Text>
-            <Text style={styles.penaltyAlertText}>
-              You have accumulated KES {totalPenalties.toLocaleString()} in late penalties!
-            </Text>
-          </View>
-        )}
-
-        {/* Contribution Reminder */}
-        {reminderType !== 'none' && (
-          <View style={[styles.reminderContainer, getReminderStyle()]}>
-            <Text style={styles.reminderIcon}>
-              {reminderType === 'warning' ? '⚠️' : 
-               reminderType === 'urgent' ? '🚨' : 
-               '🔴'}
-            </Text>
-            <Text style={styles.reminderText}>{reminderMessage}</Text>
-            <TouchableOpacity 
-              style={styles.reminderButton}
-              onPress={handleOpenContributionModal}
-            >
-              <Text style={styles.reminderButtonText}>Pay Now</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Summary Cards */}
-        <View style={styles.summaryContainer}>
-          <View style={styles.card}>
-            <Text style={styles.cardLabel}>Last Contribution 📅</Text>
-            <Text style={styles.cardValue}>{lastContributionDate}</Text>
-            {lastContributionAmount > 0 && (
-              <Text style={styles.cardSubValue}>KES {lastContributionAmount.toLocaleString()}</Text>
-            )}
-          </View>
-          <View style={styles.card}>
-            <Text style={styles.cardLabel}>Total Contributed 💰</Text>
-            <Text style={styles.cardValue}>KES {totalContributed.toLocaleString()}</Text>
-          </View>
-          <View style={styles.card}>
-            <Text style={styles.cardLabel}>Pending ⏳</Text>
-            <Text style={[styles.cardValue, styles.pendingValue]}>
-              KES {totalPendingAmount.toLocaleString()}
-            </Text>
-          </View>
-        </View>
-
-        {/* Quick Actions */}
-        <View style={styles.quickActionsContainer}>
-          <TouchableOpacity
-            style={styles.quickActionCard}
-            onPress={handleOpenContributionModal}
-          >
-            <Text style={styles.quickActionIcon}>💰</Text>
-            <Text style={styles.quickActionTitle}>Contribute</Text>
-            <Text style={styles.quickActionSubtitle}>Add funds to your account</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.quickActionCard}
-            onPress={() => router.push('/(member)/loans')}
-          >
-            <Text style={styles.quickActionIcon}>💳</Text>
-            <Text style={styles.quickActionTitle}>Loans</Text>
-            <Text style={styles.quickActionSubtitle}>View and manage your loans</Text>
-          </TouchableOpacity>
-        </View>
+                <ContributionOverview
+          contributions={contributions}
+          totalContributed={totalContributed}
+          totalPending={totalPendingAmount + pendingContributions.reduce((sum, c) => sum + (c.penaltyApplied || 0), 0)}
+          pendingCount={pendingContributions.length}
+          penalties={totalPenalties}
+          expectedAmount={groupExpectedAmount}
+          nextDueDate={nextDueDate}
+          reminder={reminderMessage}
+          onPay={handleOpenContributionModal}
+          onLoans={() => router.push('/(member)/loans')}
+        />
 
         {/* Filter Section */}
         <View style={styles.filterSection}>
@@ -1136,8 +1054,11 @@ if (transactionType === 'Contribution') {
               <Text style={styles.modalClose}>Cancel</Text>
             </TouchableOpacity>
           </ScrollView>
+                    <AppPopup popup={popup} onClose={() => setPopup(null)} />
         </View>
       </Modal>
+
+            {!modalVisible && <AppPopup popup={popup} onClose={() => setPopup(null)} />}
 
       <MemberBottomNav current="mycontributions" />
     </SafeAreaView>
@@ -1154,6 +1075,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 15,
+     paddingTop: 10, 
     paddingBottom: 20,
   },
   loadingContainer: {
@@ -1403,33 +1325,31 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   quickActionCard: {
-    backgroundColor: '#2E8B57',
-    flex: 1,
-    borderRadius: 10,
-    padding: 16,
-    alignItems: 'center',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-  },
+  backgroundColor: '#E8F5E9',
+  flex: 1,
+  borderRadius: 10,
+  paddingVertical: 12,
+  paddingHorizontal: 14,
+  alignItems: 'center',
+  borderWidth: 1,
+  borderColor: '#C8E6C9',
+},
   quickActionIcon: {
     fontSize: 30,
     marginBottom: 8,
     color: '#FFF',
   },
   quickActionTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#FFF',
-    marginBottom: 4,
-  },
-  quickActionSubtitle: {
-    fontSize: 12,
-    color: '#E0F2F1',
-    textAlign: 'center',
-  },
+  fontSize: 15,
+  fontWeight: '600',
+  color: '#2E7D32',
+  marginBottom: 2,
+},
+quickActionSubtitle: {
+  fontSize: 11,
+  color: '#66806A',
+  textAlign: 'center',
+},
 
   filterSection: { 
     marginBottom: 12 

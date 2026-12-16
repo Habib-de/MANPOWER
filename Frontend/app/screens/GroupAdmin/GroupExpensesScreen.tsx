@@ -10,6 +10,8 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Platform,
+  Modal,
+  useWindowDimensions,
 } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -18,20 +20,9 @@ import axios from 'axios';
 import GroupAdminBottomNav from '../../components/GroupAdminBottomNav';
 import { Ionicons } from '@expo/vector-icons';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
-const showAlert = (title: string, message: string, onOk?: () => void) => {
-  console.log(`🔔 Alert: ${title} - ${message}`);
-  if (Platform.OS === 'web') {
-    window.alert(`${title}\n${message}`);
-    if (onOk) onOk();
-  } else {
-    const Alert = require('react-native').Alert;
-    Alert.alert(title, message, [
-      { text: 'OK', onPress: onOk }
-    ]);
-  }
-};
+
 
 type Group = {
   id: string;
@@ -74,6 +65,8 @@ type FilterType = 'all' | 'this-month' | 'last-month' | 'custom';
 
 export default function RecordExpenseScreen(): React.JSX.Element {
   const router = useRouter();
+  const { width } = useWindowDimensions();   // add
+  const isDesktop = width >= 768;    
 
   const [groupId, setGroupId] = useState('');
   const [adminId, setAdminId] = useState('');
@@ -96,6 +89,15 @@ export default function RecordExpenseScreen(): React.JSX.Element {
   const [customYear, setCustomYear] = useState<string>('');
   const [showCustomFilter, setShowCustomFilter] = useState<boolean>(false);
     const [showForm, setShowForm] = useState(false);
+      const [popup, setPopup] = useState<{ title: string; message: string; onOk?: () => void } | null>(null);
+  const showAlert = (title: string, message: string, onOk?: () => void) => setPopup({ title, message, onOk });
+  const closePopup = () => {
+    const cb = popup?.onOk;
+    setPopup(null);
+    if (cb) cb();
+  };
+
+  const [picker, setPicker] = useState<null | 'month' | 'year'>(null);
   
   const [formData, setFormData] = useState<FormData>({
     amount: '',
@@ -439,6 +441,7 @@ export default function RecordExpenseScreen(): React.JSX.Element {
             dateIncurred: new Date().toISOString().split('T')[0],
             approvedBy: adminId,
           });
+          setShowForm(false);
           fetchGroupBalance(groupId);
           fetchGroupExpenses(groupId);
         }
@@ -468,65 +471,54 @@ export default function RecordExpenseScreen(): React.JSX.Element {
   const expenseAmount = parseFloat(formData.amount) || 0;
   const remainingBalance = groupBalance - expenseAmount;
 
+    const pickerOptions =
+    picker === 'month'
+      ? [{ id: '', label: 'All Months' }, ...months.map((m) => ({ id: m.value, label: m.label }))]
+      : [{ id: '', label: 'All Years' }, ...years.map((y) => ({ id: y, label: y }))];
+  const pickerSelected = picker === 'month' ? selectedMonth : selectedYear;
+  const choosePickerOption = (id: string) => {
+    setFilterType('all');
+    if (picker === 'month') setSelectedMonth(id);
+    else setSelectedYear(id);
+    setPicker(null);
+  };
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.headerContainer}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-          <Text style={styles.logoText}>
-            MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
-          </Text>
+            {/* Header: phone only, desktop header comes from the layout */}
+      {!isDesktop && (
+        <View style={styles.headerContainer}>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+            <Text style={styles.logoText}>
+              MAN<Text style={{ color: '#4CAF50' }}>POWER</Text>
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
+            <Text style={styles.backToHome}>← Home</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={() => router.replace('/(groupadmin)/dashboard')}>
-          <Text style={styles.backToHome}>← Home</Text>
-        </TouchableOpacity>
-      </View>
+      )}
 
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView contentContainerStyle={[styles.container, isDesktop && styles.containerDesktop]}>
         <Text style={styles.title}>Record Group Expense</Text>
         
                 {/* Compact Balance Card */}
-        <View style={styles.balanceCard}>
-          <Text style={styles.balanceLabel}>Available Balance</Text>
-          <Text style={styles.balanceAmount}>KES {groupBalance.toLocaleString()}</Text>
-
-          <View style={styles.compactSummary}>
-            <View style={styles.compactItem}>
-              <Text style={styles.compactLabel}>Contributions</Text>
-              <Text style={styles.compactValueGreen}>KES {totalContributions.toLocaleString()}</Text>
-            </View>
-            <View style={styles.compactDivider} />
-            <View style={styles.compactItem}>
-              <Text style={styles.compactLabel}>Pending</Text>
-              <Text style={styles.compactValueOrange}>KES {pendingContributions.toLocaleString()}</Text>
-            </View>
-            <View style={styles.compactDivider} />
-            <View style={styles.compactItem}>
-              <Text style={styles.compactLabel}>Expenses</Text>
-              <Text style={styles.compactValueRed}>KES {totalExpenses.toLocaleString()}</Text>
-            </View>
-            <View style={styles.compactDivider} />
-            <View style={styles.compactItem}>
-              <Text style={styles.compactLabel}>Invested</Text>
-              <Text style={styles.compactValuePurple}>KES {totalInvested.toLocaleString()}</Text>
-            </View>
-          </View>
-
-          <Text style={styles.compactFormula}>
-            Contributions − Expenses − Investments
-          </Text>
-
-          {expenseAmount > 0 && (
-            <View style={styles.balancePreview}>
-              <Text style={styles.remainingLabel}>After this expense:</Text>
-              <Text style={[
-                styles.remainingAmount,
-                { color: remainingBalance >= 0 ? '#2E7D32' : '#D32F2F' }
-              ]}>
-                KES {remainingBalance.toLocaleString()}
+                <View style={styles.tileRow}>
+          {[
+            { label: 'Balance', value: groupBalance, color: groupBalance >= 0 ? '#2E7D32' : '#D32F2F' },
+            { label: 'Contributions', value: totalContributions, color: '#2E7D32' },
+            { label: 'Pending', value: pendingContributions, color: '#FF9800' },
+            { label: 'Expenses', value: totalExpenses, color: '#F44336' },
+            { label: 'Invested', value: totalInvested, color: '#9C27B0' },
+          ].map((t) => (
+            <View key={t.label} style={[styles.tile, { flexBasis: isDesktop ? '17%' : '30%' }]}>
+              <Text style={styles.tileLabel}>{t.label}</Text>
+              <Text style={[styles.tileValue, { color: t.color }]} numberOfLines={1} adjustsFontSizeToFit>
+                KES {t.value.toLocaleString()}
               </Text>
             </View>
-          )}
+          ))}
         </View>
 
                 {loading ? (
@@ -569,6 +561,11 @@ export default function RecordExpenseScreen(): React.JSX.Element {
                     value={formData.amount}
                     onChangeText={(val) => updateForm('amount', val)}
                   />
+                  {expenseAmount > 0 && (
+                    <Text style={[styles.previewText, { color: remainingBalance >= 0 ? '#2E7D32' : '#D32F2F' }]}>
+                      After this expense: KES {remainingBalance.toLocaleString()}
+                    </Text>
+                  )}
 
                   <Text style={styles.label}>Description *</Text>
                   <TextInput
@@ -626,159 +623,70 @@ export default function RecordExpenseScreen(): React.JSX.Element {
             </View>
 
             {/* Expense History Section */}
-            <View style={styles.historySection}>
-              <View style={styles.historyHeader}>
+                        <View style={styles.historySection}>
+              <View style={styles.historyTop}>
                 <Text style={styles.historyTitle}>Expense History</Text>
-                <Text style={styles.filterSummary}>{getFilterSummary()}</Text>
+                {filteredExpenses.length > 0 && (
+                  <Text style={styles.historyTotal}>
+                    {filteredExpenses.length} {filteredExpenses.length === 1 ? 'expense' : 'expenses'} · Total: KES {calculateFilteredTotal().toLocaleString()}
+                  </Text>
+                )}
               </View>
 
-              <View style={styles.filterContainer}>
-                <Text style={styles.filterLabel}>Quick Filters:</Text>
-                <View style={styles.filterButtons}>
-                  <TouchableOpacity
-                    style={[
-                      styles.filterButton,
-                      filterType === 'all' && styles.filterButtonActive
-                    ]}
-                    onPress={() => handleFilterChange('all')}
-                  >
-                    <Text style={[
-                      styles.filterButtonText,
-                      filterType === 'all' && styles.filterButtonTextActive
-                    ]}>All</Text>
-                  </TouchableOpacity>
-                  
-                  <TouchableOpacity
-                    style={[
-                      styles.filterButton,
-                      filterType === 'this-month' && styles.filterButtonActive
-                    ]}
-                    onPress={() => handleFilterChange('this-month')}
-                  >
-                    <Text style={[
-                      styles.filterButtonText,
-                      filterType === 'this-month' && styles.filterButtonTextActive
-                    ]}>This Month</Text>
-                  </TouchableOpacity>
-                  
-                  <TouchableOpacity
-                    style={[
-                      styles.filterButton,
-                      filterType === 'last-month' && styles.filterButtonActive
-                    ]}
-                    onPress={() => handleFilterChange('last-month')}
-                  >
-                    <Text style={[
-                      styles.filterButtonText,
-                      filterType === 'last-month' && styles.filterButtonTextActive
-                    ]}>Last Month</Text>
-                  </TouchableOpacity>
-                  
-                  <TouchableOpacity
-                    style={[
-                      styles.filterButton,
-                      filterType === 'custom' && styles.filterButtonActive
-                    ]}
-                    onPress={() => handleFilterChange('custom')}
-                  >
-                    <Text style={[
-                      styles.filterButtonText,
-                      filterType === 'custom' && styles.filterButtonTextActive
-                    ]}>Custom</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {showCustomFilter && (
-                  <View style={styles.customFilterContainer}>
-                    <Text style={styles.customFilterLabel}>Select Month & Year:</Text>
-                    <View style={styles.pickerRow}>
-                      <Picker
-                        selectedValue={customMonth}
-                        onValueChange={setCustomMonth}
-                        style={styles.monthPicker}
-                      >
-                        <Picker.Item label="Select Month" value="" />
-                        {months.map(month => (
-                          <Picker.Item key={month.value} label={month.label} value={month.value} />
-                        ))}
-                      </Picker>
-                      
-                      <Picker
-                        selectedValue={customYear}
-                        onValueChange={setCustomYear}
-                        style={styles.yearPicker}
-                      >
-                        <Picker.Item label="Select Year" value="" />
-                        {years.map(year => (
-                          <Picker.Item key={year} label={year} value={year} />
-                        ))}
-                      </Picker>
-                    </View>
-                  </View>
-                )}
-
-                <View style={styles.monthYearFilterContainer}>
-                  <Text style={styles.filterLabel}>Filter by:</Text>
-                  <View style={styles.pickerRow}>
-                    <Picker
-                      selectedValue={selectedMonth}
-                      onValueChange={setSelectedMonth}
-                      style={styles.monthPicker}
-                    >
-                      <Picker.Item label="All Months" value="" />
-                      {months.map(month => (
-                        <Picker.Item key={month.value} label={month.label} value={month.value} />
-                      ))}
-                    </Picker>
-                    
-                    <Picker
-                      selectedValue={selectedYear}
-                      onValueChange={setSelectedYear}
-                      style={styles.yearPicker}
-                    >
-                      <Picker.Item label="All Years" value="" />
-                      {years.map(year => (
-                        <Picker.Item key={year} label={year} value={year} />
-                      ))}
-                    </Picker>
-                  </View>
-                </View>
-
-                {filteredExpenses.length > 0 && (
-                  <View style={styles.filteredTotalContainer}>
-                    <Text style={styles.filteredTotalLabel}>
-                      Total for {filteredExpenses.length} expense(s):
-                    </Text>
-                    <Text style={styles.filteredTotalAmount}>
-                      KES {calculateFilteredTotal().toLocaleString()}
-                    </Text>
-                  </View>
-                )}
+              <View style={styles.toolbar}>
+                <TouchableOpacity
+                  style={[styles.chip, filterType === 'all' && !selectedMonth && !selectedYear && styles.chipActive]}
+                  onPress={() => {
+                    handleFilterChange('all');
+                    setSelectedMonth('');
+                    setSelectedYear('');
+                  }}
+                >
+                  <Text style={[styles.chipText, filterType === 'all' && !selectedMonth && !selectedYear && styles.chipTextActive]}>All</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.chip, filterType === 'this-month' && styles.chipActive]}
+                  onPress={() => handleFilterChange('this-month')}
+                >
+                  <Text style={[styles.chipText, filterType === 'this-month' && styles.chipTextActive]}>This Month</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.chip, filterType === 'last-month' && styles.chipActive]}
+                  onPress={() => handleFilterChange('last-month')}
+                >
+                  <Text style={[styles.chipText, filterType === 'last-month' && styles.chipTextActive]}>Last Month</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.chip, !!selectedMonth && styles.chipActive]}
+                  onPress={() => setPicker('month')}
+                >
+                  <Text style={[styles.chipText, !!selectedMonth && styles.chipTextActive]}>
+                    📅 {selectedMonth ? months.find((m) => m.value === selectedMonth)?.label : 'Month'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.chip, !!selectedYear && styles.chipActive]}
+                  onPress={() => setPicker('year')}
+                >
+                  <Text style={[styles.chipText, !!selectedYear && styles.chipTextActive]}>
+                    🗓️ {selectedYear || 'Year'}
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {filteredExpenses.length === 0 ? (
                 <Text style={styles.noExpenses}>No expenses found</Text>
               ) : (
                 filteredExpenses.map((expense) => (
-                  <View key={expense.id} style={styles.expenseRow}>
-                    <View style={styles.expenseDetails}>
-                      <Text style={styles.expenseDescription}>
-                        {expense.description}
-                      </Text>
-                      <Text style={styles.expenseDate}>
-                        {new Date(expense.dateIncurred).toLocaleDateString('en-US', {
-                          year: 'numeric',
-                          month: 'short',
-                          day: 'numeric'
-                        })}
-                      </Text>
-                      <Text style={styles.approvedBy}>
-                        Approved by: {expense.approvedBy.firstName} {expense.approvedBy.lastName}
+                  <View key={expense.id} style={styles.compactRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.compactName} numberOfLines={1}>{expense.description}</Text>
+                      <Text style={styles.compactMeta} numberOfLines={1}>
+                        {new Date(expense.dateIncurred).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
+                        {` · ${expense.approvedBy.firstName} ${expense.approvedBy.lastName}`}
                       </Text>
                     </View>
-                    <Text style={styles.expenseAmount}>
-                      KES {expense.amount.toLocaleString()}
-                    </Text>
+                    <Text style={styles.compactAmount}>KES {expense.amount.toLocaleString()}</Text>
                   </View>
                 ))
               )}
@@ -786,6 +694,40 @@ export default function RecordExpenseScreen(): React.JSX.Element {
           </>
         )}
       </ScrollView>
+
+            <Modal visible={!!picker} transparent animationType="fade" onRequestClose={() => setPicker(null)}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{picker === 'month' ? 'Select month' : 'Select year'}</Text>
+            <ScrollView style={{ maxHeight: 320 }}>
+              {pickerOptions.map((o) => (
+                <TouchableOpacity
+                  key={o.id || 'all'}
+                  style={[styles.optionRow, pickerSelected === o.id && styles.optionRowActive]}
+                  onPress={() => choosePickerOption(o.id)}
+                >
+                  <Text style={[styles.optionText, pickerSelected === o.id && styles.optionTextActive]}>{o.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <TouchableOpacity style={[styles.popupBtn, styles.popupCancel]} onPress={() => setPicker(null)}>
+              <Text style={styles.popupCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={!!popup} transparent animationType="fade" onRequestClose={closePopup}>
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            <Text style={styles.popupTitle}>{popup?.title}</Text>
+            <Text style={styles.popupMessage}>{popup?.message}</Text>
+            <TouchableOpacity style={styles.popupBtn} onPress={closePopup}>
+              <Text style={styles.popupOkText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <GroupAdminBottomNav current="record-expenses" />
     </SafeAreaView>
@@ -920,32 +862,21 @@ const styles = StyleSheet.create({
     borderBottomColor: '#E3F2FD',
     paddingBottom: 10,
   },
-  label: { 
-    fontWeight: 'bold', 
-    marginBottom: 8, 
-    color: '#333',
-    fontSize: 15,
-  },
+    label: { fontWeight: 'bold', marginBottom: 6, color: '#333', fontSize: 13 },
   input: {
     backgroundColor: '#f9f9f9',
     borderRadius: 8,
-    padding: 12,
-    marginBottom: 20,
+    padding: 10,
+    marginBottom: 12,
     borderColor: '#ddd',
     borderWidth: 1,
-    fontSize: 16,
+    fontSize: 14,
     color: '#333',
   },
+  picker: { backgroundColor: '#f9f9f9', marginBottom: 12, borderWidth: 1, borderColor: '#ddd', borderRadius: 8 },
   textArea: {
     minHeight: 80,
     textAlignVertical: 'top',
-  },
-  picker: { 
-    backgroundColor: '#f9f9f9', 
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
   },
   helperText: {
     fontSize: 12,
@@ -1188,4 +1119,39 @@ const styles = StyleSheet.create({
   formBody: {
     marginTop: 16,
   },
+    containerDesktop: { width: '100%', maxWidth: 1100, alignSelf: 'center' },
+
+  tileRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  tile: { flexGrow: 1, backgroundColor: '#FFFFFF', borderRadius: 10, paddingVertical: 8, paddingHorizontal: 6, alignItems: 'center', elevation: 1 },
+  tileLabel: { fontSize: 10, color: '#666', marginBottom: 2 },
+  tileValue: { fontSize: 13, fontWeight: 'bold' },
+
+  previewText: { fontSize: 12, fontWeight: '600', marginTop: -6, marginBottom: 10 },
+
+  historyTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  historyTotal: { fontSize: 12, fontWeight: 'bold', color: '#D32F2F' },
+
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 },
+  chip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DDD' },
+  chipActive: { backgroundColor: '#2196F3', borderColor: '#2196F3' },
+  chipText: { fontSize: 12, color: '#333', fontWeight: '600' },
+  chipTextActive: { color: '#FFFFFF' },
+
+  compactRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#F5F7FA', paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, marginBottom: 6 },
+  compactName: { fontSize: 13, fontWeight: 'bold', color: '#333' },
+  compactMeta: { fontSize: 11, color: '#666', marginTop: 1 },
+  compactAmount: { fontSize: 13, fontWeight: 'bold', color: '#D32F2F', minWidth: 90, textAlign: 'right' },
+
+  popupOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  popupCard: { width: '100%', maxWidth: 360, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
+  popupTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000', marginBottom: 8, textAlign: 'center' },
+  popupMessage: { fontSize: 13, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  popupBtn: { backgroundColor: '#1976D2', paddingVertical: 10, borderRadius: 8, alignItems: 'center', marginTop: 10 },
+  popupCancel: { backgroundColor: '#EEEEEE' },
+  popupOkText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  popupCancelText: { color: '#000000', fontWeight: 'bold', fontSize: 13 },
+  optionRow: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 8 },
+  optionRowActive: { backgroundColor: '#E3F2FD' },
+  optionText: { fontSize: 14, color: '#333' },
+  optionTextActive: { color: '#1565C0', fontWeight: 'bold' },
 });

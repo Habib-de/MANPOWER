@@ -1,3 +1,4 @@
+// MemberChat.tsx - UI redesign only. All logic and API calls are unchanged.
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
@@ -7,18 +8,19 @@ import {
   FlatList,
   TouchableOpacity,
   TextInput,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  Modal,
+  useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import MemberBottomNav from '../../components/MemberBottomNav';
 
-const API_BASE_URL = 'http://192.168.0.102:8080/api';
+import { API_BASE_URL } from '../../../utils/config';
 
 interface Member {
   id: string;
@@ -52,36 +54,66 @@ interface Conversation {
 
 type ChatStage = 'list' | 'members' | 'chat';
 
+// ---------- Theme ----------
+const COLORS = {
+  bg: '#E8F5E8',
+  header: '#C8E6C9',
+  headerBorder: '#A5D6A7',
+  primary: '#2E7D32',
+  accent: '#4CAF50',
+  accentSoft: '#A5D6A7',
+  card: '#FFFFFF',
+  text: '#1F2933',
+  muted: '#6B7280',
+  line: '#E5E7EB',
+  danger: '#E53935',
+};
+
+const AVATAR_COLORS = ['#2E7D32', '#1976D2', '#8E24AA', '#EF6C00', '#00897B', '#C2185B', '#5D4037'];
+
+const avatarColorFor = (name: string) => {
+  let sum = 0;
+  for (let i = 0; i < name.length; i++) sum += name.charCodeAt(i);
+  return AVATAR_COLORS[sum % AVATAR_COLORS.length];
+};
+
 export default function MemberChat() {
   const router = useRouter();
-  
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 768;
+
   // ===== STAGE MANAGEMENT =====
   const [stage, setStage] = useState<ChatStage>('list');
   const [selectedUser, setSelectedUser] = useState<{ id: string; name: string } | null>(null);
-  
+
   // ===== USER DATA =====
   const [userId, setUserId] = useState('');
   const [userName, setUserName] = useState('');
   const [groupId, setGroupId] = useState('');
   const [loading, setLoading] = useState(true);
-  
+
   // ===== CONVERSATIONS LIST =====
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [filteredConversations, setFilteredConversations] = useState<Conversation[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  
+
   // ===== MEMBERS LIST =====
   const [members, setMembers] = useState<Member[]>([]);
   const [filteredMembers, setFilteredMembers] = useState<Member[]>([]);
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
   const [loadingMembers, setLoadingMembers] = useState(false);
-  
+
   // ===== CHAT =====
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState('');
   const [sending, setSending] = useState(false);
   const flatListRef = useRef<FlatList>(null);
   const isFetching = useRef(false);
+
+  // ===== POPUP (replaces Alert.alert) =====
+  const [popup, setPopup] = useState<{ title: string; message: string; type: 'error' | 'info' } | null>(null);
+  const showPopup = (title: string, message: string, type: 'error' | 'info' = 'error') =>
+    setPopup({ title, message, type });
 
   // ===== INITIALIZATION =====
   useEffect(() => {
@@ -102,19 +134,19 @@ export default function MemberChat() {
       const storedFirstName = await AsyncStorage.getItem('userFirstName');
       const storedLastName = await AsyncStorage.getItem('userLastName');
       const storedGroupId = await AsyncStorage.getItem('userGroupId');
-      
+
       if (storedUserId) {
         setUserId(storedUserId);
         setUserName(`${storedFirstName || ''} ${storedLastName || ''}`.trim());
         setGroupId(storedGroupId || '');
         await fetchConversations(storedUserId);
       } else {
-        Alert.alert('Error', 'Please login again');
+        showPopup('Session expired', 'Please log in again.');
         router.replace('/(auth)');
       }
     } catch (error) {
       console.error('Failed to initialize:', error);
-      Alert.alert('Error', 'Failed to load chats');
+      showPopup('Could not load chats', 'Check your connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -124,10 +156,10 @@ export default function MemberChat() {
   const fetchConversations = async (currentUserId: string) => {
     try {
       const response = await fetch(`${API_BASE_URL}/notifications`);
-      
+
       if (response.ok) {
         const allNotifications = await response.json();
-        
+
         const privateMessages = allNotifications.filter(
           (notif: any) => {
             if (notif.type !== 'PRIVATE_MESSAGE') return false;
@@ -138,22 +170,22 @@ export default function MemberChat() {
         );
 
         const conversationMap = new Map<string, Conversation>();
-        
+
         privateMessages.forEach((msg: any) => {
           const senderId = msg.createdBy;
           const receiverId = msg.member?.id;
-          
+
           if (!receiverId) return;
-          
+
           const otherUserId = senderId === currentUserId ? receiverId : senderId;
           if (!otherUserId) return;
-          
+
           const key = [currentUserId, otherUserId].sort().join('-');
-          
+
           let otherUserName = 'Unknown';
           if (senderId === currentUserId) {
-            otherUserName = msg.member?.firstName 
-              ? `${msg.member.firstName} ${msg.member.lastName || ''}`.trim() 
+            otherUserName = msg.member?.firstName
+              ? `${msg.member.firstName} ${msg.member.lastName || ''}`.trim()
               : 'Unknown';
           } else {
             otherUserName = msg.senderName || 'Unknown';
@@ -181,7 +213,7 @@ export default function MemberChat() {
         });
 
         const conversationList = Array.from(conversationMap.values());
-        conversationList.sort((a, b) => 
+        conversationList.sort((a, b) =>
           new Date(b.lastMessageDate).getTime() - new Date(a.lastMessageDate).getTime()
         );
 
@@ -198,15 +230,15 @@ export default function MemberChat() {
     setLoadingMembers(true);
     try {
       const groupResponse = await fetch(`${API_BASE_URL}/groups/${groupId}`);
-      
+
       if (!groupResponse.ok) {
         throw new Error('Failed to fetch group details');
       }
-      
+
       const groupData = await groupResponse.json();
-      
+
       let memberIds: string[] = [];
-      
+
       if (groupData.members && Array.isArray(groupData.members)) {
         if (groupData.members.length > 0) {
           if (typeof groupData.members[0] === 'object' && groupData.members[0].id) {
@@ -239,7 +271,7 @@ export default function MemberChat() {
       });
 
       const membersData = await Promise.all(memberPromises);
-      
+
       const validMembers = membersData
         .filter(m => m !== null && m.id !== userId && m.status === 'Active')
         .map(m => ({
@@ -252,10 +284,10 @@ export default function MemberChat() {
 
       setMembers(validMembers);
       setFilteredMembers(validMembers);
-      
+
     } catch (error) {
       console.error('Failed to fetch members:', error);
-      Alert.alert('Error', 'Could not load group members');
+      showPopup('Could not load members', 'We could not load your group members. Please try again.');
     } finally {
       setLoadingMembers(false);
     }
@@ -270,7 +302,7 @@ export default function MemberChat() {
       return conv;
     });
     setConversations(updatedConversations);
-    
+
     const updatedFiltered = filteredConversations.map(conv => {
       if (conv.otherUserId === otherUserId) {
         return { ...conv, unreadCount: 0 };
@@ -280,21 +312,21 @@ export default function MemberChat() {
     setFilteredConversations(updatedFiltered);
   };
 
-  // ===== MARK MESSAGES AS READ (FIXED) =====
+  // ===== MARK MESSAGES AS READ =====
   const markMessagesAsRead = async (messageIds: string[]) => {
     if (!messageIds || messageIds.length === 0) return false;
-    
+
     try {
       console.log('📤 Marking messages as read:', messageIds);
-      
+
       const response = await fetch(`${API_BASE_URL}/notifications/mark-many-as-read`, {
         method: 'PATCH',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(messageIds),
       });
-      
+
       if (response.ok) {
         const result = await response.json();
         console.log('✅ Messages marked as read successfully:', result);
@@ -302,8 +334,7 @@ export default function MemberChat() {
       } else {
         const errorText = await response.text();
         console.error('❌ Failed to mark messages as read:', response.status, errorText);
-        
-        // ✅ Try marking them one by one as fallback
+
         console.log('🔄 Trying to mark messages one by one...');
         let allSuccess = true;
         for (const id of messageIds) {
@@ -332,28 +363,28 @@ export default function MemberChat() {
   // ===== STAGE 3: FETCH MESSAGES (ONLY FOR SELECTED USER) =====
   const fetchMessages = async () => {
     if (!userId || !selectedUser || isFetching.current) return;
-    
+
     isFetching.current = true;
-    
+
     try {
       const response = await fetch(`${API_BASE_URL}/notifications`);
-      
+
       if (response.ok) {
         const allNotifications = await response.json();
-        
+
         const privateMessages = allNotifications.filter((notif: any) => {
           if (notif.type !== 'PRIVATE_MESSAGE') return false;
-          
+
           const senderId = notif.createdBy;
           const receiverId = notif.member?.id;
-          
+
           return (senderId === userId && receiverId === selectedUser.id) ||
                  (senderId === selectedUser.id && receiverId === userId);
         });
 
         console.log(`📥 Found ${privateMessages.length} messages with ${selectedUser.name}`);
 
-        privateMessages.sort((a: any, b: any) => 
+        privateMessages.sort((a: any, b: any) =>
           new Date(a.createdOn).getTime() - new Date(b.createdOn).getTime()
         );
 
@@ -372,19 +403,17 @@ export default function MemberChat() {
 
         setMessages(mappedMessages);
 
-        // ✅ Mark messages as read if current user is the receiver
         const unreadMessages = privateMessages.filter(
           (msg: any) => msg.member?.id === userId && !msg.isRead
         );
 
         if (unreadMessages.length > 0) {
           console.log(`📤 Found ${unreadMessages.length} unread messages to mark as read`);
-          
+
           const success = await markMessagesAsRead(unreadMessages.map((msg: any) => msg.id));
-          
+
           if (success) {
-            // ✅ Update local messages to show as read
-            setMessages(prev => 
+            setMessages(prev =>
               prev.map(msg => {
                 const unread = unreadMessages.find((um: any) => um.id === msg.id);
                 if (unread) {
@@ -393,11 +422,9 @@ export default function MemberChat() {
                 return msg;
               })
             );
-            
-            // ✅ UPDATE CONVERSATION LIST - Remove unread badge
+
             updateConversationUnreadCount(selectedUser.id);
-            
-            // ✅ Force refresh conversations from backend to sync
+
             setTimeout(() => {
               fetchConversations(userId);
             }, 500);
@@ -422,7 +449,7 @@ export default function MemberChat() {
     setSending(true);
     const messageContent = newMessage.trim();
     const tempId = generateUUID();
-    
+
     const tempMessage: Message = {
       id: tempId,
       messageContent,
@@ -470,12 +497,12 @@ export default function MemberChat() {
 
       if (response.ok) {
         const savedMessage = await response.json();
-        
-        setMessages(prev => 
-          prev.map(msg => 
-            msg.id === tempId ? { 
-              ...savedMessage, 
-              senderId: userId, 
+
+        setMessages(prev =>
+          prev.map(msg =>
+            msg.id === tempId ? {
+              ...savedMessage,
+              senderId: userId,
               receiverId: selectedUser.id,
               createdBy: userId,
               type: 'PRIVATE_MESSAGE',
@@ -483,15 +510,15 @@ export default function MemberChat() {
             } : msg
           )
         );
-        
+
         await fetchConversations(userId);
       } else {
         setMessages(prev => prev.filter(msg => msg.id !== tempId));
-        Alert.alert('Error', 'Failed to send message. Please try again.');
+        showPopup('Message not sent', 'Something went wrong while sending. Please try again.');
       }
     } catch (error) {
       setMessages(prev => prev.filter(msg => msg.id !== tempId));
-      Alert.alert('Error', 'Could not send message. Please try again.');
+      showPopup('Message not sent', 'We could not reach the server. Check your connection and try again.');
     } finally {
       setSending(false);
     }
@@ -545,7 +572,36 @@ export default function MemberChat() {
     }
   };
 
+  const openNewChat = () => {
+    fetchGroupMembers();
+    setStage('members');
+  };
+
+  const initialOf = (name: string) => (name || '?').trim().charAt(0).toUpperCase();
+
   // ===== RENDER FUNCTIONS =====
+
+  const renderSearchBar = (
+    value: string,
+    onChange: (t: string) => void,
+    placeholder: string
+  ) => (
+    <View style={styles.searchContainer}>
+      <Ionicons name="search" size={18} color={COLORS.muted} style={styles.searchIcon} />
+      <TextInput
+        style={styles.searchInput}
+        placeholder={placeholder}
+        placeholderTextColor="#9CA3AF"
+        value={value}
+        onChangeText={onChange}
+      />
+      {value.length > 0 && (
+        <TouchableOpacity onPress={() => onChange('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+          <Ionicons name="close-circle" size={18} color="#9CA3AF" />
+        </TouchableOpacity>
+      )}
+    </View>
+  );
 
   const renderConversationList = () => {
     const filtered = conversations.filter(conv =>
@@ -553,41 +609,58 @@ export default function MemberChat() {
     );
 
     return (
-      <View style={styles.stageContainer}>
-        <View style={styles.listHeader}>
-          <View style={styles.headerLeft}>
-            <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
-            <Text style={styles.headerTitle}>Messages</Text>
-          </View>
-          <TouchableOpacity
-            style={styles.newChatButton}
-            onPress={() => {
-              fetchGroupMembers();
-              setStage('members');
-            }}
-          >
-            <Ionicons name="create-outline" size={24} color="#FFFFFF" />
-          </TouchableOpacity>
-        </View>
+      <View style={[styles.stageContainer, isDesktop && styles.stageDesktop]}>
+        {!isDesktop ? (
+          <View style={styles.listHeader}>
+  <View style={styles.headerLeft}>
+    <Image source={require('../../../assets/images/logo.png')} style={styles.logo} />
+    <Text style={styles.brandText}>
+      MAN<Text style={styles.brandGreen}>POWER</Text>
+    </Text>
+  </View>
+  <TouchableOpacity
+  style={styles.backToGroup}
+  onPress={() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(member)/chat' as any);
+    }
+  }}
+>
+    <Ionicons name="chevron-back" size={18} color={COLORS.primary} />
+    <Text style={styles.backToGroupText}>Group chat</Text>
+  </TouchableOpacity>
+</View>
+        ) : (
+          <View style={styles.desktopTitleRow}>
+  <Text style={styles.desktopTitle}>Messages</Text>
+</View>
+        )}
 
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={20} color="#999" style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search conversations..."
-            placeholderTextColor="#999"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-        </View>
+        {renderSearchBar(searchQuery, setSearchQuery, 'Search conversations')}
 
         {conversations.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Ionicons name="chatbubbles-outline" size={64} color="#ccc" />
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="chatbubbles-outline" size={40} color={COLORS.primary} />
+            </View>
             <Text style={styles.emptyTitle}>No conversations yet</Text>
             <Text style={styles.emptySubtext}>
-              Start a new chat by tapping the ✏️ icon above
+              Message a member of your group to get started.
             </Text>
+            <TouchableOpacity style={styles.emptyButton} onPress={openNewChat}>
+              <Ionicons name="create-outline" size={18} color="#FFFFFF" />
+              <Text style={styles.emptyButtonText}>Start a chat</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filtered.length === 0 ? (
+          <View style={styles.emptyContainer}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="search-outline" size={36} color={COLORS.primary} />
+            </View>
+            <Text style={styles.emptyTitle}>No matches</Text>
+            <Text style={styles.emptySubtext}>Try a different name.</Text>
           </View>
         ) : (
           <FlatList
@@ -598,6 +671,7 @@ export default function MemberChat() {
               return (
                 <TouchableOpacity
                   style={styles.conversationItem}
+                  activeOpacity={0.7}
                   onPress={() => {
                     setSelectedUser({
                       id: item.otherUserId,
@@ -607,15 +681,15 @@ export default function MemberChat() {
                     setTimeout(fetchMessages, 100);
                   }}
                 >
-                  <View style={styles.avatarContainer}>
-                    <View style={styles.avatar}>
-                      <Text style={styles.avatarText}>{item.otherUserName.charAt(0)}</Text>
-                    </View>
-                    {isUnread && <View style={styles.onlineDot} />}
+                  <View style={[styles.avatar, { backgroundColor: avatarColorFor(item.otherUserName) }]}>
+                    <Text style={styles.avatarText}>{initialOf(item.otherUserName)}</Text>
                   </View>
                   <View style={styles.conversationInfo}>
                     <View style={styles.conversationHeader}>
-                      <Text style={[styles.conversationName, isUnread && styles.unreadName]}>
+                      <Text
+                        style={[styles.conversationName, isUnread && styles.unreadName]}
+                        numberOfLines={1}
+                      >
                         {item.otherUserName}
                       </Text>
                       <Text style={[styles.conversationTime, isUnread && styles.unreadTime]}>
@@ -628,7 +702,9 @@ export default function MemberChat() {
                       </Text>
                       {isUnread && (
                         <View style={styles.unreadBadge}>
-                          <Text style={styles.unreadBadgeText}>{item.unreadCount}</Text>
+                          <Text style={styles.unreadBadgeText}>
+                            {item.unreadCount > 99 ? '99+' : item.unreadCount}
+                          </Text>
                         </View>
                       )}
                     </View>
@@ -651,37 +727,29 @@ export default function MemberChat() {
     );
 
     return (
-      <View style={styles.stageContainer}>
-        <View style={styles.memberHeader}>
+      <View style={[styles.stageContainer, isDesktop && styles.stageDesktop]}>
+        <View style={[styles.subHeader, isDesktop && styles.subHeaderDesktop]}>
           <TouchableOpacity onPress={() => setStage('list')} style={styles.backButton}>
-            <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
+            <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>New Chat</Text>
-          <View style={{ width: 40 }} />
+          <Text style={styles.subHeaderTitle}>New chat</Text>
         </View>
 
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={20} color="#999" style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search members..."
-            placeholderTextColor="#999"
-            value={memberSearchQuery}
-            onChangeText={setMemberSearchQuery}
-          />
-        </View>
+        {renderSearchBar(memberSearchQuery, setMemberSearchQuery, 'Search members by name or email')}
 
         {loadingMembers ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#25D366" />
+            <ActivityIndicator size="large" color={COLORS.accent} />
             <Text style={styles.loadingText}>Loading members...</Text>
           </View>
         ) : filtered.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Ionicons name="people-outline" size={64} color="#ccc" />
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="people-outline" size={40} color={COLORS.primary} />
+            </View>
             <Text style={styles.emptyTitle}>No members found</Text>
             <Text style={styles.emptySubtext}>
-              {memberSearchQuery ? 'Try a different search term' : 'No other active members in your group'}
+              {memberSearchQuery ? 'Try a different name or email.' : 'No other active members in your group yet.'}
             </Text>
           </View>
         ) : (
@@ -693,6 +761,7 @@ export default function MemberChat() {
               return (
                 <TouchableOpacity
                   style={styles.memberItem}
+                  activeOpacity={0.7}
                   onPress={() => {
                     setSelectedUser({
                       id: item.id,
@@ -702,14 +771,14 @@ export default function MemberChat() {
                     setTimeout(fetchMessages, 100);
                   }}
                 >
-                  <View style={styles.memberAvatar}>
-                    <Text style={styles.memberAvatarText}>{item.firstName.charAt(0)}</Text>
+                  <View style={[styles.avatar, { backgroundColor: avatarColorFor(fullName) }]}>
+                    <Text style={styles.avatarText}>{initialOf(item.firstName)}</Text>
                   </View>
                   <View style={styles.memberInfo}>
-                    <Text style={styles.memberName}>{fullName}</Text>
-                    <Text style={styles.memberEmail}>{item.email}</Text>
+                    <Text style={styles.memberName} numberOfLines={1}>{fullName}</Text>
+                    <Text style={styles.memberEmail} numberOfLines={1}>{item.email}</Text>
                   </View>
-                  <Ionicons name="chevron-forward" size={20} color="#ccc" />
+                  <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
                 </TouchableOpacity>
               );
             }}
@@ -722,19 +791,20 @@ export default function MemberChat() {
   };
 
   const renderChat = () => {
+    const chatName = selectedUser?.name || '';
     return (
-      <View style={styles.stageContainer}>
-        <View style={styles.chatHeader}>
+      <View style={[styles.stageContainer, isDesktop && styles.stageDesktop]}>
+        <View style={[styles.subHeader, isDesktop && styles.subHeaderDesktop]}>
           <TouchableOpacity onPress={() => setStage('list')} style={styles.backButton}>
-            <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
+            <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
           </TouchableOpacity>
-          <View style={styles.headerInfo}>
-            <Text style={styles.headerName}>{selectedUser?.name}</Text>
-            <Text style={styles.headerStatus}>Online</Text>
+          <View style={[styles.headerAvatar, { backgroundColor: avatarColorFor(chatName) }]}>
+            <Text style={styles.headerAvatarText}>{initialOf(chatName)}</Text>
           </View>
-          <TouchableOpacity style={styles.headerAction}>
-            <Ionicons name="call-outline" size={22} color="#FFFFFF" />
-          </TouchableOpacity>
+          <View style={styles.headerInfo}>
+            <Text style={styles.headerName} numberOfLines={1}>{chatName}</Text>
+            <Text style={styles.headerStatus}>Private conversation</Text>
+          </View>
         </View>
 
         <KeyboardAvoidingView
@@ -746,10 +816,15 @@ export default function MemberChat() {
             ref={flatListRef}
             data={messages}
             keyExtractor={(item) => item.id}
+            ListEmptyComponent={
+              <View style={styles.chatEmpty}>
+                <Text style={styles.chatEmptyText}>No messages yet. Say hello to {chatName.split(' ')[0] || 'them'}.</Text>
+              </View>
+            }
             renderItem={({ item, index }) => {
               const isOwnMessage = item.createdBy === userId;
-              const showDate = index === 0 || 
-                new Date(item.createdOn).toDateString() !== 
+              const showDate = index === 0 ||
+                new Date(item.createdOn).toDateString() !==
                 new Date(messages[index - 1]?.createdOn).toDateString();
 
               return (
@@ -784,7 +859,7 @@ export default function MemberChat() {
                           {formatChatTime(item.createdOn)}
                         </Text>
                         {isOwnMessage && (
-                          <Text style={styles.readStatus}>
+                          <Text style={[styles.readStatus, item.isRead && styles.readStatusRead]}>
                             {item.isTemp ? ' ⏳' : item.isRead ? ' ✓✓' : ' ✓'}
                           </Text>
                         )}
@@ -801,19 +876,16 @@ export default function MemberChat() {
 
           <View style={styles.inputContainer}>
             <View style={styles.inputWrapper}>
-              <TouchableOpacity style={styles.attachButton}>
-                <Ionicons name="add-circle-outline" size={28} color="#999" />
-              </TouchableOpacity>
               <TextInput
                 style={styles.input}
-                placeholder="Type a message..."
-                placeholderTextColor="#999"
+                placeholder="Type a message"
+                placeholderTextColor="#9CA3AF"
                 value={newMessage}
                 onChangeText={setNewMessage}
                 multiline
                 maxLength={500}
               />
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={[
                   styles.sendButton,
                   (!newMessage.trim() || sending) && styles.sendButtonDisabled
@@ -824,7 +896,7 @@ export default function MemberChat() {
                 {sending ? (
                   <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
-                  <Ionicons name="send" size={22} color="#FFFFFF" />
+                  <Ionicons name="send" size={20} color="#FFFFFF" />
                 )}
               </TouchableOpacity>
             </View>
@@ -834,12 +906,39 @@ export default function MemberChat() {
     );
   };
 
+  // ===== POPUP MODAL =====
+  const renderPopup = () => (
+    <Modal visible={!!popup} transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+      <View style={styles.popupOverlay}>
+        <View style={styles.popupCard}>
+          <View
+            style={[
+              styles.popupIconCircle,
+              { backgroundColor: popup?.type === 'info' ? '#E8F5E9' : '#FDECEA' },
+            ]}
+          >
+            <Ionicons
+              name={popup?.type === 'info' ? 'checkmark-circle' : 'alert-circle'}
+              size={32}
+              color={popup?.type === 'info' ? COLORS.accent : COLORS.danger}
+            />
+          </View>
+          <Text style={styles.popupTitle}>{popup?.title}</Text>
+          <Text style={styles.popupMessage}>{popup?.message}</Text>
+          <TouchableOpacity style={styles.popupButton} onPress={() => setPopup(null)}>
+            <Text style={styles.popupButtonText}>OK</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+
   // ===== MAIN RENDER =====
   if (loading) {
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#1976D2" />
+          <ActivityIndicator size="large" color={COLORS.accent} />
           <Text style={styles.loadingText}>Loading messages...</Text>
         </View>
       </SafeAreaView>
@@ -851,7 +950,9 @@ export default function MemberChat() {
       {stage === 'list' && renderConversationList()}
       {stage === 'members' && renderMemberSelection()}
       {stage === 'chat' && renderChat()}
-      <MemberBottomNav current="none" />
+      {renderPopup()}
+      {/* Nav is hidden inside a chat so it can't cover the message box */}
+      {stage !== 'chat' && <MemberBottomNav current="none" />}
     </SafeAreaView>
   );
 }
@@ -859,152 +960,219 @@ export default function MemberChat() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#E5DDD5',
+    backgroundColor: COLORS.bg,
   },
   stageContainer: {
     flex: 1,
   },
-  
+  stageDesktop: {
+    width: '100%',
+    maxWidth: 900,
+    alignSelf: 'center',
+  },
+
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#E5DDD5',
+    backgroundColor: COLORS.bg,
   },
   loadingText: {
     marginTop: 12,
-    fontSize: 16,
-    color: '#666',
+    fontSize: 15,
+    color: COLORS.muted,
   },
 
+  // ----- Headers -----
   listHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: '#b1e8b9',
-  },
-  memberHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: '#075e37',
-  },
-  chatHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#075E54',
-    paddingHorizontal: 16,
     paddingVertical: 12,
+    backgroundColor: COLORS.header,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.headerBorder,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
   },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#066257',
-    flex: 1,
-    marginLeft: 12,
-  },
-  headerInfo: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  headerName: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-  },
-  headerStatus: {
-    fontSize: 12,
-    color: '#B9D9CB',
-  },
-  headerAction: {
-    padding: 8,
-  },
-  backButton: {
-    padding: 4,
-  },
-  newChatButton: {
-    padding: 8,
-    backgroundColor: '#021a17', // ← Dark green background so it shows on light green
-  borderRadius: 25,
-  width: 40,
-  height: 40,
-  alignItems: 'center',
-  justifyContent: 'center',
-
-    
-  },
   logo: {
-    width: 28,
-    height: 28,
+    width: 30,
+    height: 30,
     resizeMode: 'contain',
     marginRight: 10,
   },
+  headerTitle: {
+  fontSize: 16,
+  fontWeight: '600',
+  color: COLORS.primary,
+},
+brandText: {
+  fontSize: 18,
+  fontWeight: 'bold',
+  color: '#000',
+},
+brandGreen: {
+  color: COLORS.accent,
+},
+backToGroup: {
+  flexDirection: 'row',
+  alignItems: 'center',
+  backgroundColor: '#FFFFFF',
+  paddingVertical: 6,
+  paddingLeft: 6,
+  paddingRight: 12,
+  borderRadius: 16,
+},
+backToGroupText: {
+  fontSize: 13,
+  fontWeight: '600',
+  color: COLORS.primary,
+},
+  newChatButton: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 20,
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  desktopTitleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 20,
+    paddingBottom: 4,
+  },
+  desktopTitle: {
+    fontSize: 22,
+    fontWeight: 'bold',
+    color: COLORS.text,
+  },
+  newChatDesktop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+  },
+  newChatDesktopText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    marginLeft: 6,
+    fontSize: 14,
+  },
 
+  subHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.header,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.headerBorder,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  subHeaderDesktop: {
+    backgroundColor: COLORS.card,
+    borderBottomColor: COLORS.line,
+    marginTop: 12,
+    borderRadius: 12,
+    borderBottomWidth: 0,
+  },
+  subHeaderTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: COLORS.primary,
+  },
+  backButton: {
+    padding: 6,
+  },
+  headerAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAvatarText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 16,
+  },
+  headerInfo: {
+    flex: 1,
+  },
+  headerName: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: COLORS.text,
+  },
+  headerStatus: {
+    fontSize: 12,
+    color: COLORS.primary,
+    marginTop: 1,
+  },
+
+  // ----- Search -----
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: COLORS.card,
     marginHorizontal: 12,
-    marginVertical: 10,
+    marginTop: 12,
+    marginBottom: 8,
     paddingHorizontal: 12,
-    borderRadius: 8,
+    borderRadius: 22,
     height: 44,
+    borderWidth: 1,
+    borderColor: COLORS.line,
   },
   searchIcon: {
-    marginRight: 10,
+    marginRight: 8,
   },
   searchInput: {
     flex: 1,
-    fontSize: 16,
-    color: '#333',
+    fontSize: 15,
+    color: COLORS.text,
   },
 
+  // ----- Lists -----
   listContent: {
-    paddingBottom: 20,
-  },
-  conversationItem: {
-    flexDirection: 'row',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F0F0F0',
-  },
-  avatarContainer: {
-    position: 'relative',
-    marginRight: 12,
+    paddingTop: 4,
+    paddingBottom: 110,
   },
   avatar: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#25D366',
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     justifyContent: 'center',
     alignItems: 'center',
+    marginRight: 12,
   },
   avatarText: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: 'bold',
     color: '#FFFFFF',
   },
-  onlineDot: {
-    position: 'absolute',
-    bottom: 2,
-    right: 2,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: '#4CAF50',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+  conversationItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.card,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderRadius: 14,
+    elevation: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
   },
   conversationInfo: {
     flex: 1,
@@ -1014,24 +1182,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 4,
+    marginBottom: 3,
   },
   conversationName: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#333',
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.text,
     flex: 1,
+    marginRight: 8,
   },
   unreadName: {
     fontWeight: 'bold',
-    color: '#000',
   },
   conversationTime: {
     fontSize: 12,
-    color: '#999',
+    color: '#9CA3AF',
   },
   unreadTime: {
-    color: '#25D366',
+    color: COLORS.primary,
+    fontWeight: '600',
   },
   conversationFooter: {
     flexDirection: 'row',
@@ -1040,16 +1209,17 @@ const styles = StyleSheet.create({
   },
   lastMessage: {
     flex: 1,
-    fontSize: 14,
-    color: '#888',
+    fontSize: 13,
+    color: COLORS.muted,
     marginRight: 8,
   },
   unreadMessage: {
-    color: '#333',
+    color: COLORS.text,
+    fontWeight: '500',
   },
   unreadBadge: {
-    backgroundColor: '#25D366',
-    borderRadius: 12,
+    backgroundColor: COLORS.accent,
+    borderRadius: 11,
     minWidth: 22,
     height: 22,
     justifyContent: 'center',
@@ -1058,70 +1228,72 @@ const styles = StyleSheet.create({
   },
   unreadBadgeText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: 'bold',
   },
 
   memberItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F0F0F0',
-    backgroundColor: '#FFFFFF',
-  },
-  memberAvatar: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: '#25D366',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  memberAvatarText: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
+    backgroundColor: COLORS.card,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    elevation: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
   },
   memberInfo: {
     flex: 1,
   },
   memberName: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#333',
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.text,
     marginBottom: 2,
   },
   memberEmail: {
-    fontSize: 14,
-    color: '#888',
+    fontSize: 13,
+    color: COLORS.muted,
   },
 
+  // ----- Chat -----
   chatContainer: {
     flex: 1,
   },
   messagesList: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 12,
+    flexGrow: 1,
+  },
+  chatEmpty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 60,
+  },
+  chatEmptyText: {
+    fontSize: 14,
+    color: COLORS.muted,
+    textAlign: 'center',
   },
   dateContainer: {
     alignItems: 'center',
     marginVertical: 12,
   },
   dateText: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingVertical: 6,
+    backgroundColor: COLORS.header,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
     borderRadius: 12,
     fontSize: 12,
-    color: '#888',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
+    fontWeight: '600',
+    color: COLORS.primary,
+    overflow: 'hidden',
   },
   messageContainer: {
     marginBottom: 8,
@@ -1135,110 +1307,193 @@ const styles = StyleSheet.create({
   },
   messageSender: {
     fontSize: 12,
-    color: '#666',
+    color: COLORS.muted,
     marginBottom: 2,
     marginLeft: 4,
   },
   messageBubble: {
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 9,
     borderRadius: 18,
-    minWidth: 60,
+    minWidth: 64,
   },
   ownMessageBubble: {
-    backgroundColor: '#DCF8C6',
+    backgroundColor: COLORS.primary,
     borderBottomRightRadius: 4,
   },
   otherMessageBubble: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: COLORS.card,
     borderBottomLeftRadius: 4,
+    elevation: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 2,
   },
   messageText: {
-    fontSize: 16,
-    lineHeight: 20,
+    fontSize: 15,
+    lineHeight: 21,
   },
   ownMessageText: {
-    color: '#000',
+    color: '#FFFFFF',
   },
   otherMessageText: {
-    color: '#000',
+    color: COLORS.text,
   },
   messageFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    marginTop: 4,
+    marginTop: 3,
   },
   messageTime: {
     fontSize: 10,
-    color: '#999',
   },
   ownMessageTime: {
-    color: '#888',
+    color: '#C8E6C9',
   },
   otherMessageTime: {
-    color: '#888',
+    color: '#9CA3AF',
   },
   readStatus: {
     fontSize: 10,
-    color: '#34B7F1',
+    color: '#C8E6C9',
     marginLeft: 4,
+  },
+  readStatusRead: {
+    color: '#81D4FA',
   },
 
   inputContainer: {
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: '#FFFFFF',
+    paddingVertical: 10,
+    backgroundColor: COLORS.card,
     borderTopWidth: 1,
-    borderTopColor: '#E0E0E0',
+    borderTopColor: COLORS.line,
   },
   inputWrapper: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-  },
-  attachButton: {
-    paddingHorizontal: 4,
-    paddingVertical: 8,
+    gap: 8,
   },
   input: {
     flex: 1,
-    backgroundColor: '#F0F0F0',
-    borderRadius: 20,
+    backgroundColor: '#F1F5F1',
+    borderRadius: 22,
     paddingHorizontal: 16,
-    paddingVertical: 8,
-    fontSize: 16,
+    paddingTop: 10,
+    paddingBottom: 10,
+    fontSize: 15,
+    color: COLORS.text,
     maxHeight: 100,
-    marginHorizontal: 8,
   },
   sendButton: {
-    backgroundColor: '#25D366',
-    borderRadius: 25,
+    backgroundColor: COLORS.primary,
+    borderRadius: 22,
     width: 44,
     height: 44,
     justifyContent: 'center',
     alignItems: 'center',
   },
   sendButtonDisabled: {
-    backgroundColor: '#A8D5BA',
+    backgroundColor: COLORS.accentSoft,
   },
 
+  // ----- Empty states -----
   emptyContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: 60,
+    paddingVertical: 40,
+    paddingHorizontal: 32,
+  },
+  emptyIconCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: COLORS.header,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
   },
   emptyTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: '#555',
-    marginTop: 16,
+    color: COLORS.text,
   },
   emptySubtext: {
     fontSize: 14,
-    color: '#888',
+    color: COLORS.muted,
     textAlign: 'center',
-    marginTop: 8,
-    paddingHorizontal: 40,
+    marginTop: 6,
+    lineHeight: 20,
+  },
+  emptyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 22,
+    marginTop: 18,
+    gap: 6,
+  },
+  emptyButtonText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 14,
+  },
+
+  // ----- Popup modal -----
+  popupOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  popupCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    paddingHorizontal: 20,
+    paddingTop: 22,
+    paddingBottom: 18,
+    alignItems: 'center',
+  },
+  popupIconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  popupTitle: {
+    fontSize: 17,
+    fontWeight: 'bold',
+    color: COLORS.text,
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  popupMessage: {
+    fontSize: 14,
+    color: COLORS.muted,
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  popupButton: {
+    alignSelf: 'stretch',
+    backgroundColor: COLORS.accent,
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  popupButtonText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 14,
   },
 });

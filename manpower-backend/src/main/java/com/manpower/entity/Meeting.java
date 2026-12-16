@@ -67,6 +67,9 @@ public class Meeting implements Serializable {
     @Column(name = "mansoft_tenant_id", length = 100)
     private String mansoftTenantId;
 
+    @Column(name = "whatsapp_sent_to", columnDefinition = "TEXT")
+    private String whatsappSentTo;
+
     // === Lifecycle Hooks ===
     @PrePersist
     public void onCreate() {
@@ -124,4 +127,7 @@ public class Meeting implements Serializable {
 
     public String getMansoftTenantId() { return mansoftTenantId; }
     public void setMansoftTenantId(String mansoftTenantId) { this.mansoftTenantId = mansoftTenantId; }
+
+    public String getWhatsappSentTo() { return whatsappSentTo; }
+    public void setWhatsappSentTo(String whatsappSentTo) { this.whatsappSentTo = whatsappSentTo; }
 }

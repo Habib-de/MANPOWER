@@ -154,9 +154,9 @@ export default function LandingPage() {
 
   const goToLogin = () => router.push('/(auth)');
 
-  const openWhatsApp = () => Linking.openURL('https://wa.me/254741848348');
-  const openEmail = () => Linking.openURL('mailto:xabiiib0790@gmail.com');
-  const openPhone = () => Linking.openURL('tel:0741848348');
+  const openWhatsApp = () => Linking.openURL('https://wa.me/254722514810');
+  const openEmail = () => Linking.openURL('mailto:alex@mansoftweb.com');
+  const openPhone = () => Linking.openURL('tel:0722514810');
 
   if (checkingAuth) {
     return (
